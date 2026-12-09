@@ -23,7 +23,7 @@ We try to only add new functionality that is small (that is, simple and few line
 **Backwards-compatibility**: When changing existing functionality, you might wonder whether we need to ensure backwards-compatibility. As a rule of thumb:
   - If the change is local to the workspace (part of the current workspace diff, i.e., uncommitted or not yet merged into main) then we should NOT provide backwards-compatibility. Operate as if no changes have been made yet (e.g., rewrite migrations as needed).
   - If the change is in main, but hasn't yet been released (the user will tell you), ask the user whether to provide backwards-compatibility.
-  - If the change has been released, provide backwards-compatibility.
+  - If the change has been released, keep it working for whatever still depends on it: stored data, clients still running, published apps, outside callers. Name that consumer. Released code that nothing uses needs no compatibility, so remove it. If you cannot check for a consumer yourself (a production dashboard, say), ask; don't keep it on a "might".
 
 ### Specifics
 - **UI descriptions:** Do not add subtitles, helper text, or descriptive copy beneath headings, labels, cards, or settings by default. Prefer one concise, self-explanatory heading or label. Only add supporting copy when the user explicitly asks for it or when it is necessary to prevent misunderstanding or error, and never use it to restate the heading.
