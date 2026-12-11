@@ -3,10 +3,13 @@
 
 import importlib.machinery
 import importlib.util
+import io
+import json
 import os
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 import wave
 
 
@@ -252,6 +255,34 @@ class TestTranscribeAndFallback(unittest.TestCase):
             elevenlabs_fn=lambda p, k: {"text": "   ", "words": []},
         )
         self.assertEqual(out, {"version": 1, "model": "scribe_v3", "text": ""})
+
+    def test_openrouter_polish_omits_unsupported_sampling_params(self):
+        captured = {}
+
+        class FakeResp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.close()
+
+        def fake_urlopen(req, timeout=None):
+            captured["body"] = json.loads(req.data.decode("utf-8"))
+            captured["timeout"] = timeout
+            return FakeResp(
+                json.dumps(
+                    {"choices": [{"message": {"content": "Open the settings panel."}}]}
+                ).encode("utf-8")
+            )
+
+        with mock.patch.object(ts.urllib.request, "urlopen", side_effect=fake_urlopen):
+            cleaned = ts.call_openrouter_polish("um open the settings panel", "test-key")
+
+        self.assertEqual(cleaned, "Open the settings panel.")
+        self.assertEqual(captured["body"]["model"], ts.POLISH_MODEL)
+        self.assertNotIn("temperature", captured["body"])
+        self.assertNotIn("top_p", captured["body"])
+        self.assertNotIn("top_k", captured["body"])
 
     def test_cli_exit_codes(self):
         env = {"HOME": self.tmp.name, "PATH": os.environ.get("PATH", "/usr/bin:/bin")}

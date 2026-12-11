@@ -131,7 +131,6 @@ def call_openrouter_polish(raw_text, api_key):
     payload = json.dumps(
         {
             "model": POLISH_MODEL,
-            "temperature": 0.0,
             "messages": [
                 {"role": "system", "content": POLISH_SYSTEM_PROMPT},
                 {"role": "user", "content": raw_text},
