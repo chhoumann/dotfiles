@@ -174,7 +174,13 @@ class TestValidationAndParsing(unittest.TestCase):
         self.assertIsNone(ts.classify_network_target("./dist"))
         self.assertIsNone(ts.classify_network_target("/tmp/report.html"))
 
-        for bad in ("0", "70000", "http://user:pass@127.0.0.1:3000", "http://127.0.0.1:3000/sub"):
+        for bad in (
+            "0",
+            "70000",
+            "http://127.0.0.1:0",
+            "http://user:pass@127.0.0.1:3000",
+            "http://127.0.0.1:3000/sub",
+        ):
             with self.subTest(bad=bad):
                 with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                     ts.classify_network_target(bad)

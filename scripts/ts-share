@@ -318,8 +318,10 @@ def classify_network_target(raw: str) -> dict[str, Any] | None:
             port = parsed.port
         except ValueError:
             die(f"invalid port in URL {raw!r}")
+        if port is not None and not (1 <= port <= 65535):
+            die(f"invalid port {port} in URL {raw!r}: must be 1..65535")
         default_port = 443 if parsed.scheme == "https" else 80
-        probe_port = port or default_port
+        probe_port = default_port if port is None else port
         netloc = f"[{host}]" if ":" in host else host
         if port is not None:
             netloc = f"{netloc}:{port}"
@@ -729,6 +731,13 @@ def _unlink_quietly(path: Path | str) -> None:
         pass
 
 
+def _rm_tree_or_file(path: Path) -> None:
+    if path.is_symlink() or path.is_file():
+        _unlink_quietly(path)
+    elif path.is_dir():
+        shutil.rmtree(path, ignore_errors=True)
+
+
 def parse_cli_flags(
     args: list[str],
     value_flags: set[str],
@@ -1014,19 +1023,17 @@ def local_cmd_stage(cfg: Config, args: list[str]) -> None:
             commit_state(cfg, state)
         except BaseException:
             # Roll back filesystem staging directory to previous state
-            if dest_dir.exists():
-                shutil.rmtree(dest_dir, ignore_errors=True)
-            if upload_dir.exists():
-                shutil.rmtree(upload_dir, ignore_errors=True)
-            if had_prev_dir and backup_dir.exists():
+            _rm_tree_or_file(dest_dir)
+            _rm_tree_or_file(upload_dir)
+            if had_prev_dir and (backup_dir.exists() or backup_dir.is_symlink()):
                 try:
                     os.replace(backup_dir, dest_dir)
                 except OSError:
                     pass
             raise
 
-        if had_prev_dir and backup_dir.exists():
-            shutil.rmtree(backup_dir, ignore_errors=True)
+        if had_prev_dir:
+            _rm_tree_or_file(backup_dir)
         return entry
 
     entry = with_lock(cfg, _run)
