@@ -92,6 +92,7 @@ All configs are version controlled and symlinked:
 - npm (`min-release-age=7`)
 - uv (`exclude-newer = "7 days"`)
 - Claude Code
+- Scrawl custom transcriber (`config/scrawl/`)
 - And more in `config/`
 
 ## Individual Commands
@@ -124,6 +125,9 @@ bash ~/Developer/dotfiles/macos/defaults.sh
 
 # Just enable Touch ID for sudo
 bash ~/Developer/dotfiles/macos/enable-touchid-sudo.sh
+
+# Set up Scrawl custom transcriber (symlink, secrets.env, config.json)
+~/Developer/dotfiles/scripts/setup-scrawl.sh
 ```
 
 Bootstrap flags:
