@@ -14,3 +14,9 @@
       path: ./config/karabiner/assets
       create: true
       force: true
+    # Scrawl custom transcriber (secrets.env and config.json stay local)
+    ~/.config/scrawl/transcribe-scribe.py:
+      path: config/scrawl/transcribe-scribe.py
+      create: true
+      relink: true
+      force: true

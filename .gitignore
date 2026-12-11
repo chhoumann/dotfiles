@@ -18,3 +18,9 @@ Brewfile.local
 
 # Wrangler cache holds the Cloudflare account ID.
 .wrangler/
+
+# Scrawl local secrets and machine-local config (API keys and ingest token).
+config/scrawl/secrets.env
+config/scrawl/config.json
+__pycache__/
+*.pyc
