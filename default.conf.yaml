@@ -91,6 +91,11 @@
           create: true
           relink: true
           force: true
+      ~/.local/bin/ts-share:
+          path: scripts/ts-share
+          create: true
+          relink: true
+          force: true
       ~/.local/bin/agent-host-doctor:
           path: scripts/agent-host-doctor
           create: true

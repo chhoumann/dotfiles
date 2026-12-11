@@ -1,0 +1,1898 @@
+#!/usr/bin/env python3
+"""ts-share — cross-host ephemeral preview manager for ts-proxy.
+
+Auto-detects local mode (on the ts-proxy host, where TS_SHARE_DIR exists) vs
+remote mode (on any tailnet workstation/server, forwarding transparently over
+SSH to TS_SHARE_PROXY_HOST). Zero third-party dependencies; compatible with
+macOS Python 3.9+ and Linux Python 3.12+.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import fcntl
+import grp
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, NoReturn
+from urllib.parse import urlparse
+
+DEFAULT_DOMAIN = "dev.bagerbach.com"
+DEFAULT_PROXY_HOST = "agents-fsn1"
+DEFAULT_DEV_DIR = "/var/lib/ts-proxy/dev"
+DEFAULT_TTL = "24h"
+DEFAULT_RELOAD_TIMEOUT_S = 8.0
+ORPHAN_STAGED_AGE_S = 3600.0
+LOCAL_PROBE_TIMEOUT_S = 0.25
+
+SLUG_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+DOMAIN_RE = re.compile(
+    r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
+TTL_RE = re.compile(r"^(\d+)([smhd])$")
+HOST_RE = re.compile(r"^[A-Za-z0-9._:-]+$")
+PROXY_HOST_RE = re.compile(r"^[A-Za-z0-9@._:-]+$")
+RESERVED_SLUGS = frozenset({"list", "stop", "gc", "renew", "help", "_stage"})
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0", "::"})
+UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+UNSAFE_CADDY_CHARS = ("\n", "\r", "\x00", "{", "}", '"', "\t")
+
+
+@dataclasses.dataclass
+class Config:
+    domain: str
+    domain_explicit: bool
+    proxy_host: str
+    mode: str  # "local" or "remote"
+    dev_dir: Path
+    state_dir: Path
+    reload_timeout_s: float
+    remote_bin: str = ""
+
+    @property
+    def state_file(self) -> Path:
+        return self.dev_dir / "shares.json"
+
+    @property
+    def routes_file(self) -> Path:
+        return self.dev_dir / "routes.caddy"
+
+    @property
+    def lock_file(self) -> Path:
+        return self.dev_dir / ".lock"
+
+    @property
+    def trigger_file(self) -> Path:
+        return self.dev_dir / ".reload-trigger"
+
+    @property
+    def status_file(self) -> Path:
+        return self.dev_dir / ".reload-status"
+
+    @property
+    def staged_dir(self) -> Path:
+        return self.dev_dir / "staged"
+
+    @property
+    def tunnels_dir(self) -> Path:
+        return self.state_dir / "tunnels"
+
+
+def die(msg: str, code: int = 1) -> NoReturn:
+    print(f"ts-share: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def validate_slug(slug: str) -> str:
+    if slug in RESERVED_SLUGS:
+        die(f"invalid slug {slug!r}: reserved subcommand name")
+    if not SLUG_RE.match(slug):
+        die(
+            f"invalid slug {slug!r}: must match ^[a-z0-9]([a-z0-9-]{{0,61}}[a-z0-9])?$ "
+            "(lowercase letters, digits, hyphens; 1-63 chars)"
+        )
+    return slug
+
+
+def validate_domain(domain: str) -> str:
+    cleaned = domain.strip().lower().rstrip(".")
+    if not cleaned or len(cleaned) > 253 or not DOMAIN_RE.match(cleaned):
+        die(f"invalid domain {domain!r}: must be a valid DNS domain name")
+    return cleaned
+
+
+def validate_proxy_host(host: str) -> str:
+    cleaned = host.strip()
+    if not cleaned or cleaned.startswith("-") or not PROXY_HOST_RE.match(cleaned):
+        die(f"invalid proxy host {host!r}")
+    return cleaned
+
+
+def parse_ttl(ttl_str: str) -> tuple[int | None, str]:
+    raw = ttl_str.strip().lower()
+    if raw in ("never", "0", "none", "inf"):
+        return None, "never"
+    m = TTL_RE.match(raw)
+    if not m:
+        die(f"invalid --ttl {ttl_str!r}: use e.g. 30m, 2h, 24h, 7d, or never")
+    amount = int(m.group(1))
+    unit = m.group(2)
+    if amount <= 0:
+        die(f"invalid --ttl {ttl_str!r}: duration must be positive (or 'never')")
+    return amount * UNIT_SECONDS[unit], raw
+
+
+def format_remaining(expires_at: float | None, now: float) -> str:
+    if expires_at is None:
+        return "never"
+    rem = int(expires_at - now)
+    if rem <= 0:
+        return "expired"
+    days, rem = divmod(rem, 86400)
+    hours, rem = divmod(rem, 3600)
+    mins, secs = divmod(rem, 60)
+    if days > 0:
+        return f"{days}d{hours}h"
+    if hours > 0:
+        return f"{hours}h{mins}m"
+    if mins > 0:
+        return f"{mins}m"
+    return f"{secs}s"
+
+
+def check_safe_caddy_str(value: str, label: str) -> None:
+    if any(ch in value for ch in UNSAFE_CADDY_CHARS):
+        die(f"invalid {label}: contains disallowed characters")
+
+
+def sanitize_display(value: str) -> str:
+    out = value
+    for ch in UNSAFE_CADDY_CHARS:
+        out = out.replace(ch, "_")
+    return out.strip()
+
+
+def caddy_quote(s: str) -> str:
+    escaped = s.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def short_hostname() -> str:
+    name = socket.gethostname().split(".", 1)[0].strip()
+    return sanitize_display(name) or "remote"
+
+
+def is_within(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def allowed_path_roots(cfg: Config) -> tuple[Path, ...]:
+    roots: list[Path] = [
+        Path(os.path.realpath(str(Path.home()))),
+        Path(os.path.realpath("/data")),
+        Path(os.path.realpath("/tmp")),
+        Path(os.path.realpath("/var/tmp")),
+        Path(os.path.realpath(str(cfg.staged_dir))),
+    ]
+    extra = os.environ.get("TS_SHARE_ALLOWED_ROOTS", "").strip()
+    if extra:
+        for item in extra.split(":"):
+            item = item.strip()
+            if item:
+                roots.append(Path(os.path.realpath(os.path.expanduser(item))))
+    # Deduplicate while preserving order
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for r in roots:
+        if r not in seen:
+            seen.add(r)
+            unique.append(r)
+    return tuple(unique)
+
+
+def resolve_proxy_gid(cfg: Config) -> tuple[int, str]:
+    group_env = os.environ.get("TS_SHARE_PROXY_GROUP", "").strip()
+    if group_env:
+        try:
+            g = grp.getgrnam(group_env)
+            return g.gr_gid, g.gr_name
+        except KeyError:
+            pass
+    try:
+        gid = cfg.dev_dir.stat().st_gid
+    except OSError:
+        gid = os.getgid()
+    try:
+        gname = grp.getgrgid(gid).gr_name
+    except KeyError:
+        gname = str(gid)
+    return gid, gname
+
+
+def check_tsproxy_readable(cfg: Config, path: Path) -> str | None:
+    """Return an error string if the proxy group/other cannot read path."""
+    proxy_gid, group_label = resolve_proxy_gid(cfg)
+
+    ancestors = list(reversed(path.parents))
+    for anc in ancestors:
+        if anc == Path("/"):
+            continue
+        try:
+            st = os.stat(anc)
+        except OSError as exc:
+            return f"cannot stat parent directory {anc}: {exc}"
+        mode = stat.S_IMODE(st.st_mode)
+        can_x = bool(mode & stat.S_IXOTH) or (
+            st.st_gid == proxy_gid and bool(mode & stat.S_IXGRP)
+        )
+        if not can_x:
+            return (
+                f"directory {anc} (mode {oct(mode)}) is not traversable by tsproxy "
+                f"(group {group_label}); fix with: chmod g+rX {anc}"
+            )
+
+    try:
+        st = os.stat(path)
+    except OSError as exc:
+        return f"cannot stat target {path}: {exc}"
+    mode = stat.S_IMODE(st.st_mode)
+    if path.is_dir():
+        need_g = stat.S_IRGRP | stat.S_IXGRP
+        need_o = stat.S_IROTH | stat.S_IXOTH
+        ok = (mode & need_o) == need_o or (
+            st.st_gid == proxy_gid and (mode & need_g) == need_g
+        )
+        if not ok:
+            return (
+                f"directory {path} (mode {oct(mode)}) is not readable by tsproxy "
+                f"(group {group_label}); fix with: chmod -R g+rX {path}"
+            )
+    else:
+        ok = bool(mode & stat.S_IROTH) or (
+            st.st_gid == proxy_gid and bool(mode & stat.S_IRGRP)
+        )
+        if not ok:
+            return (
+                f"file {path} (mode {oct(mode)}) is not readable by tsproxy "
+                f"(group {group_label}); fix with: chmod g+r {path}"
+            )
+    return None
+
+
+def classify_network_target(raw: str) -> dict[str, Any] | None:
+    """Parse bare port, http(s):// URL, or host:port. Returns None for paths."""
+    raw = raw.strip()
+    if not raw:
+        die("target cannot be empty")
+    check_safe_caddy_str(raw, "target")
+
+    # 1. Bare TCP port -> http://127.0.0.1:<port>
+    if raw.isdigit():
+        port = int(raw)
+        if not (1 <= port <= 65535):
+            die(f"invalid port {port}: must be 1..65535")
+        return {
+            "kind": "proxy",
+            "scheme": "http",
+            "host": "127.0.0.1",
+            "port": port,
+            "explicit_host": False,
+            "upstream": f"http://127.0.0.1:{port}",
+            "probe_host": "127.0.0.1",
+            "probe_port": port,
+            "display": f"http://127.0.0.1:{port}",
+        }
+
+    # 2. Explicit http:// or https:// URL
+    if raw.startswith("http://") or raw.startswith("https://"):
+        parsed = urlparse(raw)
+        if parsed.scheme not in ("http", "https"):
+            die(f"unsupported URL scheme in {raw!r}")
+        if not parsed.hostname:
+            die(f"invalid URL {raw!r}: missing hostname")
+        if parsed.username or parsed.password:
+            die(f"invalid URL {raw!r}: credentials in URL are not allowed")
+        if parsed.path not in ("", "/") or parsed.params or parsed.query or parsed.fragment:
+            die(f"invalid URL {raw!r}: specify scheme://host[:port] without path or query")
+        host = parsed.hostname
+        if not HOST_RE.match(host):
+            die(f"invalid hostname {host!r}")
+        try:
+            port = parsed.port
+        except ValueError:
+            die(f"invalid port in URL {raw!r}")
+        default_port = 443 if parsed.scheme == "https" else 80
+        probe_port = port or default_port
+        netloc = f"[{host}]" if ":" in host else host
+        if port is not None:
+            netloc = f"{netloc}:{port}"
+        upstream = f"{parsed.scheme}://{netloc}"
+        return {
+            "kind": "proxy",
+            "scheme": parsed.scheme,
+            "host": host,
+            "port": probe_port,
+            "explicit_host": True,
+            "upstream": upstream,
+            "probe_host": host,
+            "probe_port": probe_port,
+            "display": upstream,
+        }
+
+    # 3. host:port (only if not an existing filesystem path and contains no slash)
+    if "/" not in raw and ":" in raw and not Path(raw).exists():
+        if raw.startswith("[") and "]:" in raw:
+            host_part, port_str = raw[1:].rsplit("]:", 1)
+        elif raw.count(":") == 1:
+            host_part, port_str = raw.rsplit(":", 1)
+        else:
+            host_part, port_str = "", ""
+        if host_part and port_str.isdigit():
+            port = int(port_str)
+            if not (1 <= port <= 65535):
+                die(f"invalid port {port}: must be 1..65535")
+            if not HOST_RE.match(host_part):
+                die(f"invalid host {host_part!r}")
+            netloc = f"[{host_part}]:{port}" if ":" in host_part else f"{host_part}:{port}"
+            upstream = f"http://{netloc}"
+            return {
+                "kind": "proxy",
+                "scheme": "http",
+                "host": host_part,
+                "port": port,
+                "explicit_host": True,
+                "upstream": upstream,
+                "probe_host": host_part,
+                "probe_port": port,
+                "display": upstream,
+            }
+
+    return None
+
+
+def parse_local_target(cfg: Config, raw: str) -> dict[str, Any]:
+    net = classify_network_target(raw)
+    if net is not None:
+        return {
+            "kind": "proxy",
+            "upstream": net["upstream"],
+            "probe_host": net["probe_host"],
+            "probe_port": net["probe_port"],
+            "display": net["display"],
+        }
+
+    raw_path = Path(raw.strip())
+    if ".." in raw_path.parts:
+        die(f"invalid path {raw!r}: path traversal ('..') is not allowed")
+
+    expanded = os.path.expanduser(raw.strip())
+    resolved = Path(os.path.realpath(os.path.abspath(expanded)))
+    check_safe_caddy_str(str(resolved), "resolved path")
+
+    roots = allowed_path_roots(cfg)
+    if not any(resolved == root or is_within(resolved, root) for root in roots):
+        allowed_str = ", ".join(str(r) for r in roots)
+        die(f"path {resolved} is outside allowed share roots ({allowed_str})")
+
+    if not resolved.exists():
+        die(f"target not found: {resolved}")
+
+    staged_root = Path(os.path.realpath(str(cfg.staged_dir)))
+    is_staged = is_within(resolved, staged_root)
+
+    if resolved.is_dir():
+        err = check_tsproxy_readable(cfg, resolved)
+        if err:
+            die(err)
+        entry: dict[str, Any] = {
+            "kind": "dir",
+            "path": str(resolved),
+            "display": str(resolved),
+        }
+        if is_staged:
+            entry["staged"] = True
+        return entry
+
+    if resolved.is_file():
+        err = check_tsproxy_readable(cfg, resolved)
+        if err:
+            die(err)
+        entry = {
+            "kind": "file",
+            "path": str(resolved),
+            "display": str(resolved),
+        }
+        if is_staged:
+            entry["staged"] = True
+        return entry
+
+    die(f"unsupported target type: {resolved}")
+
+
+# ---------------------------------------------------------------------------
+# Local mode (proxy host)
+# ---------------------------------------------------------------------------
+
+
+def render_routes(shares: dict[str, dict[str, Any]], domain: str) -> str:
+    lines = [
+        "# Managed by ts-share. Do not edit by hand.",
+    ]
+    for slug in sorted(shares.keys()):
+        entry = shares[slug]
+        host = f"{slug}.{domain}"
+        matcher = f"@share_{slug.replace('-', '_')}"
+        kind = entry["kind"]
+        lines.append("")
+        lines.append(f"{matcher} host {host}")
+        lines.append(f"handle {matcher} {{")
+        if kind == "proxy":
+            lines.append(f"\treverse_proxy {entry['upstream']}")
+        elif kind == "dir":
+            lines.append(f"\troot * {caddy_quote(entry['path'])}")
+            lines.append("\tfile_server browse")
+        elif kind == "file":
+            p = Path(entry["path"])
+            parent = str(p.parent)
+            fname = "/" + p.name
+            lines.append("\thandle / {")
+            lines.append(f"\t\trewrite * {caddy_quote(fname)}")
+            lines.append(f"\t\troot * {caddy_quote(parent)}")
+            lines.append("\t\tfile_server")
+            lines.append("\t}")
+            lines.append("\thandle {")
+            lines.append('\t\trespond "Not Found" 404')
+            lines.append("\t}")
+        else:
+            die(f"corrupt state: unknown share kind {kind!r} for {slug!r}")
+        lines.append("}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def atomic_write(path: Path, content: str, mode: int = 0o644) -> None:
+    tmp = path.parent / f".{path.name}.tmp.{os.getpid()}.{time.time_ns()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(content)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def load_state(cfg: Config) -> dict[str, Any]:
+    if not cfg.state_file.exists():
+        return {"version": 1, "shares": {}}
+    try:
+        data = json.loads(cfg.state_file.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not isinstance(data.get("shares"), dict):
+            return {"version": 1, "shares": {}}
+        return data
+    except (OSError, json.JSONDecodeError) as exc:
+        die(f"failed to read {cfg.state_file}: {exc}")
+
+
+def trigger_reload_and_wait(cfg: Config) -> tuple[bool, str]:
+    nonce = f"{time.time_ns()}:{os.getpid()}"
+    atomic_write(cfg.trigger_file, nonce + "\n", mode=0o644)
+    timeout = cfg.reload_timeout_s
+    deadline = time.monotonic() + timeout
+    retry_after = min(2.0, timeout / 3.0)
+    retried = False
+    while time.monotonic() < deadline:
+        try:
+            status_line = cfg.status_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            status_line = ""
+        if status_line.startswith(nonce + " "):
+            result = status_line[len(nonce) + 1 :]
+            if result == "ok":
+                return True, "ok"
+            return False, result
+        if not retried and (deadline - time.monotonic()) < (timeout - retry_after):
+            retried = True
+            atomic_write(cfg.trigger_file, nonce + "\n", mode=0o644)
+        time.sleep(0.05)
+    return False, "timed out waiting for ts-proxy-caddy-reload.service"
+
+
+def commit_state(cfg: Config, state: dict[str, Any]) -> None:
+    prev_state = (
+        cfg.state_file.read_text(encoding="utf-8") if cfg.state_file.exists() else None
+    )
+    prev_routes = (
+        cfg.routes_file.read_text(encoding="utf-8") if cfg.routes_file.exists() else None
+    )
+
+    routes_text = render_routes(state["shares"], cfg.domain)
+    atomic_write(cfg.routes_file, routes_text, mode=0o644)
+    atomic_write(
+        cfg.state_file, json.dumps(state, indent=2, sort_keys=True) + "\n", mode=0o644
+    )
+
+    ok, detail = trigger_reload_and_wait(cfg)
+    if not ok:
+        if prev_routes is not None:
+            atomic_write(cfg.routes_file, prev_routes, mode=0o644)
+        else:
+            atomic_write(cfg.routes_file, render_routes({}, cfg.domain), mode=0o644)
+        if prev_state is not None:
+            atomic_write(cfg.state_file, prev_state, mode=0o644)
+        else:
+            atomic_write(
+                cfg.state_file,
+                json.dumps({"version": 1, "shares": {}}, indent=2, sort_keys=True) + "\n",
+                mode=0o644,
+            )
+        trigger_reload_and_wait(cfg)
+        die(f"caddy reload failed ({detail}); rolled back changes")
+
+
+def probe_status(cfg: Config, entry: dict[str, Any], now: float) -> str:
+    expires_at = entry.get("expires_at")
+    if expires_at is not None and expires_at <= now:
+        return "expired"
+    kind = entry.get("kind")
+    if kind == "proxy":
+        host = entry.get("probe_host", "127.0.0.1")
+        port = int(entry.get("probe_port", 80))
+        try:
+            with socket.create_connection((host, port), timeout=0.5):
+                return "live"
+        except OSError:
+            return "dead"
+    if kind in ("dir", "file"):
+        p = Path(entry.get("path", ""))
+        if kind == "dir" and not p.is_dir():
+            return "missing"
+        if kind == "file" and not p.is_file():
+            return "missing"
+        if check_tsproxy_readable(cfg, p) is not None:
+            return "unreadable"
+        return "live"
+    return "unknown"
+
+
+def with_lock(cfg: Config, fn: Callable[[], Any]) -> Any:
+    if not cfg.dev_dir.exists():
+        die(f"state directory {cfg.dev_dir} does not exist")
+    with open(cfg.lock_file, "a+", encoding="utf-8") as lockf:
+        fcntl.flock(lockf.fileno(), fcntl.LOCK_EX)
+        try:
+            return fn()
+        finally:
+            fcntl.flock(lockf.fileno(), fcntl.LOCK_UN)
+
+
+def remove_staged_slug(cfg: Config, slug: str) -> bool:
+    """Remove staged/<slug> if it exists and is strictly inside cfg.staged_dir."""
+    if not SLUG_RE.match(slug):
+        return False
+    staged_root = cfg.staged_dir
+    if not staged_root.exists():
+        return False
+    target = staged_root / slug
+    if not target.exists() and not target.is_symlink():
+        return False
+    real_root = Path(os.path.realpath(str(staged_root)))
+    real_parent = Path(os.path.realpath(str(target.parent)))
+    if real_parent != real_root:
+        return False
+    if target.is_dir() and not target.is_symlink():
+        shutil.rmtree(target, ignore_errors=True)
+    else:
+        try:
+            target.unlink()
+        except OSError:
+            pass
+    return True
+
+
+def prune_orphan_staged(
+    cfg: Config, active_slugs: set[str], now: float
+) -> list[str]:
+    """Remove unreferenced entries in staged/ older than ORPHAN_STAGED_AGE_S."""
+    staged_root = cfg.staged_dir
+    if not staged_root.is_dir():
+        return []
+    removed: list[str] = []
+    for child in list(staged_root.iterdir()):
+        name = child.name
+        if name in active_slugs:
+            continue
+        try:
+            st = os.lstat(child)
+        except OSError:
+            continue
+        if (now - st.st_mtime) < ORPHAN_STAGED_AGE_S:
+            continue
+        if stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode):
+            shutil.rmtree(child, ignore_errors=True)
+        else:
+            try:
+                child.unlink()
+            except OSError:
+                pass
+        removed.append(name)
+    return sorted(removed)
+
+
+def extract_tar_safely(stream: Any, dest_dir: Path) -> None:
+    """Extract a gzip tar stream into dest_dir with strict path & mode checks."""
+    dest_real = Path(os.path.realpath(str(dest_dir)))
+    try:
+        with tarfile.open(fileobj=stream, mode="r|gz") as tar:
+            for member in tar:
+                if "\x00" in member.name or "\\" in member.name:
+                    die(f"rejected unsafe tar entry: {member.name!r}")
+                if member.name.startswith("/"):
+                    die(f"rejected unsafe tar entry: absolute path {member.name!r}")
+                raw_name = member.name
+                while raw_name.startswith("./"):
+                    raw_name = raw_name[2:]
+                if not raw_name or raw_name == ".":
+                    continue
+                parts = Path(raw_name).parts
+                if any(p in ("..", ".", "") for p in parts):
+                    die(f"rejected unsafe tar entry: traversal in {member.name!r}")
+
+                out_path = dest_real.joinpath(*parts)
+                if not is_within(out_path, dest_real):
+                    die(f"rejected tar entry escaping staging root: {member.name!r}")
+
+                if member.isdir():
+                    out_path.mkdir(parents=True, exist_ok=True)
+                    os.chmod(out_path, 0o755)
+                elif member.isfile():
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    cur = out_path.parent
+                    while cur != dest_real and is_within(cur, dest_real):
+                        os.chmod(cur, 0o755)
+                        cur = cur.parent
+                    src = tar.extractfile(member)
+                    if src is None:
+                        die(f"failed to read tar member {member.name!r}")
+                    with open(out_path, "wb") as out_f:
+                        shutil.copyfileobj(src, out_f)
+                    os.chmod(out_path, 0o644)
+                else:
+                    die(f"rejected unsupported tar entry type for {member.name!r}")
+    except tarfile.TarError as exc:
+        die(f"invalid staged archive stream: {exc}")
+
+
+def local_cmd_list(cfg: Config, as_json: bool) -> None:
+    state = load_state(cfg)
+    shares = state["shares"]
+    now = time.time()
+    rows = []
+    for slug in sorted(shares.keys()):
+        entry = shares[slug]
+        row: dict[str, Any] = {
+            "slug": slug,
+            "url": f"https://{slug}.{cfg.domain}",
+            "kind": entry["kind"],
+            "target": entry.get("display", ""),
+            "remaining": format_remaining(entry.get("expires_at"), now),
+            "expires_at": entry.get("expires_at"),
+            "status": probe_status(cfg, entry, now),
+        }
+        if entry.get("source"):
+            row["source"] = entry["source"]
+        if entry.get("staged"):
+            row["staged"] = True
+        rows.append(row)
+    if as_json:
+        print(json.dumps(rows, indent=2))
+        return
+    if not rows:
+        print("No active ts-share previews.")
+        return
+    headers = ("SLUG", "URL", "TYPE", "TARGET", "TTL", "STATUS")
+    widths = [len(h) for h in headers]
+    table_rows = [
+        (r["slug"], r["url"], r["kind"], r["target"], r["remaining"], r["status"])
+        for r in rows
+    ]
+    for r in table_rows:
+        for i, col in enumerate(r):
+            widths[i] = max(widths[i], len(col))
+    fmt = "  ".join(f"{{:<{w}}}" for w in widths)
+    print(fmt.format(*headers))
+    for r in table_rows:
+        print(fmt.format(*r))
+
+
+def _unlink_quietly(path: Path | str) -> None:
+    try:
+        p = Path(path)
+        if p.exists() or p.is_symlink():
+            p.unlink()
+    except OSError:
+        pass
+
+
+def parse_cli_flags(
+    args: list[str],
+    value_flags: set[str],
+    bool_flags: set[str] | None = None,
+) -> tuple[list[str], dict[str, str], set[str]]:
+    """Parse --opt value / --opt=value and boolean flags alongside positionals."""
+    bflags = bool_flags or set()
+    pos: list[str] = []
+    values: dict[str, str] = {}
+    seen_bools: set[str] = set()
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok in bflags:
+            seen_bools.add(tok)
+            i += 1
+        elif tok in value_flags:
+            if i + 1 >= len(args):
+                die(f"{tok} requires a value")
+            values[tok] = args[i + 1]
+            i += 2
+        elif tok.startswith("--") and "=" in tok:
+            flag, val = tok.split("=", 1)
+            if flag not in value_flags:
+                die(f"unknown option: {flag}")
+            values[flag] = val
+            i += 1
+        elif tok.startswith("-"):
+            die(f"unknown option: {tok}")
+        else:
+            pos.append(tok)
+            i += 1
+    return pos, values, seen_bools
+
+
+def parse_stop_args(args: list[str]) -> tuple[bool, str | None]:
+    if not args:
+        die("usage: ts-share stop <slug> | ts-share stop --all")
+    if args == ["--all"]:
+        return True, None
+    if len(args) != 1 or args[0].startswith("-"):
+        die("usage: ts-share stop <slug> | ts-share stop --all")
+    return False, validate_slug(args[0])
+
+
+def parse_renew_args(args: list[str]) -> tuple[str, int | None, str]:
+    pos, values, _ = parse_cli_flags(args, {"--ttl"})
+    if len(pos) != 1:
+        die("usage: ts-share renew <slug> [--ttl 24h]")
+    slug = validate_slug(pos[0])
+    ttl_seconds, ttl_label = parse_ttl(values.get("--ttl", DEFAULT_TTL))
+    return slug, ttl_seconds, ttl_label
+
+
+def local_cmd_stop(cfg: Config, args: list[str]) -> None:
+    stop_all, slug = parse_stop_args(args)
+
+    def _run() -> None:
+        state = load_state(cfg)
+        shares = state["shares"]
+        if stop_all:
+            count = len(shares)
+            if count == 0:
+                print("No active ts-share previews.")
+                return
+            slugs_to_clean = list(shares.keys())
+            state["shares"] = {}
+            commit_state(cfg, state)
+            for s in slugs_to_clean:
+                remove_staged_slug(cfg, s)
+            print(f"Stopped {count} share(s).")
+        else:
+            assert slug is not None
+            if slug not in shares:
+                die(f"share {slug!r} not found")
+            del shares[slug]
+            commit_state(cfg, state)
+            remove_staged_slug(cfg, slug)
+            print(f"Stopped https://{slug}.{cfg.domain}")
+
+    with_lock(cfg, _run)
+
+
+def local_cmd_renew(cfg: Config, args: list[str]) -> None:
+    slug, ttl_seconds, ttl_label = parse_renew_args(args)
+
+    def _run() -> None:
+        state = load_state(cfg)
+        shares = state["shares"]
+        if slug not in shares:
+            die(f"share {slug!r} not found")
+        now = time.time()
+        expires_at = None if ttl_seconds is None else now + ttl_seconds
+        shares[slug]["ttl"] = ttl_label
+        shares[slug]["expires_at"] = expires_at
+        atomic_write(
+            cfg.state_file,
+            json.dumps(state, indent=2, sort_keys=True) + "\n",
+            mode=0o644,
+        )
+        exp_note = "no expiry" if expires_at is None else f"ttl {ttl_label}"
+        print(f"Renewed https://{slug}.{cfg.domain} ({exp_note})")
+
+    with_lock(cfg, _run)
+
+
+def local_cmd_gc(cfg: Config) -> None:
+    def _run() -> None:
+        state = load_state(cfg)
+        shares = state["shares"]
+        now = time.time()
+        expired = [
+            slug
+            for slug, entry in shares.items()
+            if entry.get("expires_at") is not None and entry["expires_at"] <= now
+        ]
+        if expired:
+            for slug in expired:
+                del shares[slug]
+            commit_state(cfg, state)
+            for slug in expired:
+                remove_staged_slug(cfg, slug)
+            print(
+                f"Removed {len(expired)} expired share(s): {', '.join(sorted(expired))}"
+            )
+        orphans = prune_orphan_staged(cfg, set(shares.keys()), now)
+        if orphans:
+            print(f"Pruned {len(orphans)} stale staged dir(s): {', '.join(orphans)}")
+
+    with_lock(cfg, _run)
+
+
+def parse_share_options(
+    args: list[str],
+) -> tuple[list[str], str, str | None, str | None, bool, bool]:
+    pos, values, flags = parse_cli_flags(
+        args,
+        {"--ttl", "--display", "--source"},
+        {"--tunnel", "--direct"},
+    )
+    return (
+        pos,
+        values.get("--ttl", DEFAULT_TTL),
+        values.get("--display"),
+        values.get("--source"),
+        "--tunnel" in flags,
+        "--direct" in flags,
+    )
+
+
+def local_cmd_share(cfg: Config, args: list[str]) -> None:
+    pos, ttl_str, display_override, source_override, force_tunnel, force_direct = (
+        parse_share_options(args)
+    )
+    if force_tunnel or force_direct:
+        die("--tunnel and --direct are only valid in remote mode")
+    if len(pos) != 2:
+        die("usage: ts-share <slug> <port|host:port|url|path> [--ttl 24h]")
+
+    slug = validate_slug(pos[0])
+    target_info = parse_local_target(cfg, pos[1])
+    ttl_seconds, ttl_label = parse_ttl(ttl_str)
+
+    if display_override is not None:
+        cleaned = sanitize_display(display_override)
+        if cleaned:
+            target_info["display"] = cleaned
+
+    now = time.time()
+    expires_at = None if ttl_seconds is None else now + ttl_seconds
+    entry: dict[str, Any] = {
+        **target_info,
+        "created_at": now,
+        "created_iso": datetime.fromtimestamp(now, tz=timezone.utc).isoformat(),
+        "ttl": ttl_label,
+        "expires_at": expires_at,
+    }
+    if source_override is not None:
+        cleaned_src = sanitize_display(source_override)
+        if cleaned_src:
+            entry["source"] = cleaned_src
+
+    def _run() -> None:
+        state = load_state(cfg)
+        prev_entry = state["shares"].get(slug)
+        state["shares"][slug] = entry
+        commit_state(cfg, state)
+        # If overwriting a previously staged share with a non-staged share, clean staged/<slug>
+        if prev_entry and prev_entry.get("staged") and not entry.get("staged"):
+            remove_staged_slug(cfg, slug)
+
+    with_lock(cfg, _run)
+    url = f"https://{slug}.{cfg.domain}"
+    exp_note = "no expiry" if expires_at is None else f"ttl {ttl_label}"
+    print(f"{url} -> {entry['display']} ({entry['kind']}, {exp_note})")
+
+
+def local_cmd_stage(cfg: Config, args: list[str]) -> None:
+    """Receive a gzip tar stream on stdin, stage under DEV_DIR/staged/<slug>, and register."""
+    pos, values, _ = parse_cli_flags(
+        args, {"--kind", "--filename", "--ttl", "--display", "--source"}
+    )
+    kind = values.get("--kind", "")
+    filename = values.get("--filename", "")
+    ttl_str = values.get("--ttl", DEFAULT_TTL)
+    display_override = values.get("--display")
+    source_override = values.get("--source")
+
+    if len(pos) != 1:
+        die("usage: ts-share _stage <slug> --kind <file|dir> [--filename <name>] [--ttl 24h]")
+    slug = validate_slug(pos[0])
+    if kind not in ("file", "dir"):
+        die(f"invalid --kind {kind!r}: must be 'file' or 'dir'")
+    if kind == "file":
+        if not filename or "/" in filename or "\\" in filename or filename in (".", ".."):
+            die(f"invalid --filename {filename!r} for staged file")
+        check_safe_caddy_str(filename, "filename")
+    ttl_seconds, ttl_label = parse_ttl(ttl_str)
+
+    if not cfg.dev_dir.exists():
+        die(f"state directory {cfg.dev_dir} does not exist")
+
+    cfg.staged_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(cfg.staged_dir, 0o755)
+
+    nonce = f"{os.getpid()}-{time.time_ns()}"
+    upload_dir = cfg.staged_dir / f".upload-{slug}-{nonce}"
+    upload_dir.mkdir(mode=0o755)
+    os.chmod(upload_dir, 0o755)
+
+    try:
+        extract_tar_safely(sys.stdin.buffer, upload_dir)
+        if kind == "file":
+            staged_target = upload_dir / filename
+            if not staged_target.is_file():
+                die(f"staged archive did not contain expected file {filename!r}")
+    except BaseException:
+        shutil.rmtree(upload_dir, ignore_errors=True)
+        raise
+
+    dest_dir = cfg.staged_dir / slug
+    backup_dir = cfg.staged_dir / f".old-{slug}-{nonce}"
+
+    def _run() -> dict[str, Any]:
+        had_prev_dir = False
+        if dest_dir.exists() or dest_dir.is_symlink():
+            os.replace(dest_dir, backup_dir)
+            had_prev_dir = True
+        try:
+            os.replace(upload_dir, dest_dir)
+            os.chmod(dest_dir, 0o755)
+            final_path = dest_dir / filename if kind == "file" else dest_dir
+            final_real = Path(os.path.realpath(str(final_path)))
+            check_safe_caddy_str(str(final_real), "staged path")
+            err = check_tsproxy_readable(cfg, final_real)
+            if err:
+                die(err)
+
+            now = time.time()
+            expires_at = None if ttl_seconds is None else now + ttl_seconds
+            display = (
+                sanitize_display(display_override)
+                if display_override
+                else str(final_real)
+            )
+            entry: dict[str, Any] = {
+                "kind": kind,
+                "path": str(final_real),
+                "display": display or str(final_real),
+                "staged": True,
+                "created_at": now,
+                "created_iso": datetime.fromtimestamp(now, tz=timezone.utc).isoformat(),
+                "ttl": ttl_label,
+                "expires_at": expires_at,
+            }
+            if source_override:
+                cleaned_src = sanitize_display(source_override)
+                if cleaned_src:
+                    entry["source"] = cleaned_src
+
+            state = load_state(cfg)
+            state["shares"][slug] = entry
+            commit_state(cfg, state)
+        except BaseException:
+            # Roll back filesystem staging directory to previous state
+            if dest_dir.exists():
+                shutil.rmtree(dest_dir, ignore_errors=True)
+            if upload_dir.exists():
+                shutil.rmtree(upload_dir, ignore_errors=True)
+            if had_prev_dir and backup_dir.exists():
+                try:
+                    os.replace(backup_dir, dest_dir)
+                except OSError:
+                    pass
+            raise
+
+        if had_prev_dir and backup_dir.exists():
+            shutil.rmtree(backup_dir, ignore_errors=True)
+        return entry
+
+    entry = with_lock(cfg, _run)
+    url = f"https://{slug}.{cfg.domain}"
+    exp_note = "no expiry" if entry["expires_at"] is None else f"ttl {ttl_label}"
+    print(f"{url} -> {entry['display']} ({entry['kind']}, {exp_note})")
+
+
+# ---------------------------------------------------------------------------
+# Remote mode (Mac, janus, revos, or any tailnet host)
+# ---------------------------------------------------------------------------
+
+
+def build_remote_shell_cmd(cfg: Config, remote_args: list[str]) -> str:
+    full_args = ["--local"]
+    if cfg.domain_explicit:
+        full_args.extend(["--domain", cfg.domain])
+    full_args.extend(remote_args)
+    quoted_args = " ".join(shlex.quote(a) for a in full_args)
+    if cfg.remote_bin:
+        return f"exec {shlex.quote(cfg.remote_bin)} {quoted_args}"
+    return (
+        'if [ -x "$HOME/.local/bin/ts-share" ]; then '
+        f'exec "$HOME/.local/bin/ts-share" {quoted_args}; '
+        "else "
+        f"exec ts-share {quoted_args}; "
+        "fi"
+    )
+
+
+def build_ssh_cmd(cfg: Config, remote_args: list[str]) -> list[str]:
+    proxy_host = validate_proxy_host(cfg.proxy_host)
+    return [
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=10",
+        "--",
+        proxy_host,
+        build_remote_shell_cmd(cfg, remote_args),
+    ]
+
+
+def run_subprocess(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+    except FileNotFoundError:
+        die(f"required command {cmd[0]!r} not found on PATH")
+
+
+def run_remote_ts_share(
+    cfg: Config, remote_args: list[str]
+) -> subprocess.CompletedProcess[str]:
+    cmd = build_ssh_cmd(cfg, remote_args)
+    return run_subprocess(cmd)
+
+
+def ensure_socket_dir() -> Path:
+    override = os.environ.get("TS_SHARE_SOCKET_DIR", "").strip()
+    if override:
+        d = Path(override)
+        d.mkdir(parents=True, exist_ok=True)
+        os.chmod(d, 0o700)
+        return d
+
+    d = Path("/tmp") / f"ts-share-{os.getuid()}"
+    try:
+        d.mkdir(mode=0o700)
+    except FileExistsError:
+        st = os.lstat(d)
+        if (
+            not stat.S_ISDIR(st.st_mode)
+            or stat.S_ISLNK(st.st_mode)
+            or st.st_uid != os.getuid()
+        ):
+            die(
+                f"insecure socket directory {d}: must be a directory owned by uid {os.getuid()}"
+            )
+        if stat.S_IMODE(st.st_mode) != 0o700:
+            os.chmod(d, 0o700)
+    return d
+
+
+def tunnel_record_path(cfg: Config, proxy_host: str, slug: str) -> Path:
+    host_hash = hashlib.sha256(proxy_host.encode("utf-8")).hexdigest()[:8]
+    return cfg.tunnels_dir / f"{host_hash}_{slug}.json"
+
+
+def load_tunnel_record(
+    cfg: Config, proxy_host: str, slug: str
+) -> dict[str, Any] | None:
+    p = tunnel_record_path(cfg, proxy_host, slug)
+    if not p.exists():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def save_tunnel_record(cfg: Config, record: dict[str, Any]) -> None:
+    cfg.tunnels_dir.mkdir(parents=True, exist_ok=True)
+    p = tunnel_record_path(cfg, record["proxy_host"], record["slug"])
+    atomic_write(p, json.dumps(record, indent=2, sort_keys=True) + "\n", mode=0o600)
+
+
+def delete_tunnel_record(cfg: Config, proxy_host: str, slug: str) -> None:
+    p = tunnel_record_path(cfg, proxy_host, slug)
+    try:
+        p.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        pass
+
+
+def list_tunnel_records(cfg: Config, proxy_host: str) -> list[dict[str, Any]]:
+    if not cfg.tunnels_dir.is_dir():
+        return []
+    records: list[dict[str, Any]] = []
+    for p in sorted(cfg.tunnels_dir.glob("*.json")):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(data, dict) and data.get("proxy_host") == proxy_host:
+            records.append(data)
+    return records
+
+
+def is_tunnel_alive(record: dict[str, Any]) -> bool:
+    sock = record.get("control_socket", "")
+    proxy_host = record.get("proxy_host", "")
+    if not sock or not proxy_host or not Path(sock).exists():
+        return False
+    chk = run_subprocess(["ssh", "-S", sock, "-O", "check", "--", proxy_host])
+    return chk.returncode == 0
+
+
+def stop_tunnel_record(record: dict[str, Any]) -> bool:
+    """Tear down an SSH ControlMaster tunnel. Returns True if it was live."""
+    sock = record.get("control_socket", "")
+    proxy_host = record.get("proxy_host", "")
+    was_live = False
+    if sock and proxy_host and Path(sock).exists():
+        chk = run_subprocess(["ssh", "-S", sock, "-O", "check", "--", proxy_host])
+        if chk.returncode == 0:
+            was_live = True
+            run_subprocess(["ssh", "-S", sock, "-O", "exit", "--", proxy_host])
+        try:
+            if Path(sock).exists():
+                Path(sock).unlink()
+        except OSError:
+            pass
+    return was_live
+
+
+def stop_saved_tunnel(cfg: Config, proxy_host: str, slug: str) -> bool:
+    rec = load_tunnel_record(cfg, proxy_host, slug)
+    if rec is None:
+        return False
+    was_live = stop_tunnel_record(rec)
+    delete_tunnel_record(cfg, proxy_host, slug)
+    return was_live
+
+
+def start_tunnel(
+    proxy_host: str,
+    slug: str,
+    local_host: str,
+    local_port: int,
+) -> dict[str, Any]:
+    proxy_host = validate_proxy_host(proxy_host)
+    sock_dir = ensure_socket_dir()
+    key = hashlib.sha256(f"{proxy_host}\0{slug}".encode("utf-8")).hexdigest()[:16]
+    nonce = f"{os.getpid()}-{time.time_ns() % 1_000_000}"
+    sock = str(sock_dir / f"{key}-{nonce}.sock")
+
+    master_cmd = [
+        "ssh", "-fNT", "-M", "-S", sock,
+        "-o", f"ControlPath={sock}",
+        "-o", "ControlMaster=yes",
+        "-o", "ControlPersist=no",
+        "-o", "ClearAllForwardings=yes",
+        "-o", "ExitOnForwardFailure=yes",
+        "-o", "ServerAliveInterval=30",
+        "-o", "ServerAliveCountMax=3",
+        "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=10",
+        "--", proxy_host,
+    ]
+    res = run_subprocess(master_cmd)
+    if res.returncode != 0:
+        err = res.stderr.strip() or f"ssh exited with code {res.returncode}"
+        die(f"failed to open SSH tunnel to {proxy_host}: {err}")
+
+    dst_host = f"[{local_host}]" if ":" in local_host else local_host
+    fwd_spec = f"127.0.0.1:0:{dst_host}:{local_port}"
+    fwd = run_subprocess(["ssh", "-S", sock, "-O", "forward", "-R", fwd_spec, "--", proxy_host])
+    if fwd.returncode != 0:
+        run_subprocess(["ssh", "-S", sock, "-O", "exit", "--", proxy_host])
+        _unlink_quietly(sock)
+        err = fwd.stderr.strip() or f"ssh -O forward exited with code {fwd.returncode}"
+        die(f"failed to forward {local_host}:{local_port} via {proxy_host}: {err}")
+
+    out_lines = [ln.strip() for ln in fwd.stdout.splitlines() if ln.strip()]
+    port_str = out_lines[-1] if out_lines else ""
+    if not port_str.isdigit() or not (1 <= int(port_str) <= 65535):
+        run_subprocess(["ssh", "-S", sock, "-O", "exit", "--", proxy_host])
+        _unlink_quietly(sock)
+        die(f"unexpected remote port allocation from ssh -O forward: {fwd.stdout!r}")
+    remote_port = int(port_str)
+
+    pid: int | None = None
+    chk = run_subprocess(["ssh", "-S", sock, "-O", "check", "--", proxy_host])
+    m = re.search(r"pid=(\d+)", (chk.stderr or "") + (chk.stdout or ""))
+    if m:
+        pid = int(m.group(1))
+
+    return {
+        "slug": slug,
+        "proxy_host": proxy_host,
+        "local_host": local_host,
+        "local_port": local_port,
+        "remote_port": remote_port,
+        "control_socket": sock,
+        "pid": pid,
+        "created_at": time.time(),
+    }
+
+
+def tcp_reachable(host: str, port: int, timeout: float = LOCAL_PROBE_TIMEOUT_S) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def resolve_local_loopback_host(host: str, port: int, explicit_host: bool) -> str:
+    lower = host.lower()
+    if explicit_host and lower in ("127.0.0.1", "::1"):
+        return lower
+    # Bare port, localhost, 0.0.0.0, or :: -> prefer IPv4 if listening, else IPv6 if listening
+    if tcp_reachable("127.0.0.1", port):
+        return "127.0.0.1"
+    if tcp_reachable("::1", port):
+        return "::1"
+    return "::1" if lower == "::" else "127.0.0.1"
+
+
+def get_tailscale_ipv4() -> str:
+    res = run_subprocess(["tailscale", "ip", "-4"])
+    if res.returncode != 0:
+        err = res.stderr.strip() or "tailscale ip -4 failed"
+        die(f"cannot determine Tailscale IPv4 address for --direct: {err}")
+    for line in res.stdout.splitlines():
+        ip = line.strip()
+        if ip:
+            return ip
+    die("tailscale ip -4 returned no IPv4 address")
+
+
+def pack_path_to_tar_stream(source_path: Path, kind: str, fileobj: Any) -> None:
+    """Write a gzip tar stream for a local file or directory into fileobj."""
+    with tarfile.open(fileobj=fileobj, mode="w|gz") as tar:
+        if kind == "file":
+            st = os.stat(source_path)
+            info = tarfile.TarInfo(name=source_path.name)
+            info.size = st.st_size
+            info.mtime = int(st.st_mtime)
+            info.mode = 0o644
+            with open(source_path, "rb") as f:
+                tar.addfile(info, f)
+            return
+
+        # Directory: walk safely, dereferencing symlinks while guarding against cycles
+        root_st = os.stat(source_path)
+        root_key = (root_st.st_dev, root_st.st_ino)
+
+        def _walk(cur_dir: Path, rel_prefix: str, ancestors: frozenset[tuple[int, int]]) -> None:
+            entries = sorted(cur_dir.iterdir(), key=lambda p: p.name)
+            for child in entries:
+                if "\x00" in child.name or "\\" in child.name:
+                    die(f"invalid path segment {child.name!r}: contains disallowed characters")
+                rel_name = f"{rel_prefix}/{child.name}" if rel_prefix else child.name
+                try:
+                    st = os.stat(child)
+                except OSError as exc:
+                    print(
+                        f"ts-share: warning: skipping unreadable entry {child}: {exc}",
+                        file=sys.stderr,
+                    )
+                    continue
+                if stat.S_ISDIR(st.st_mode):
+                    dir_key = (st.st_dev, st.st_ino)
+                    if dir_key in ancestors:
+                        print(
+                            f"ts-share: warning: skipping symlink loop {child}",
+                            file=sys.stderr,
+                        )
+                        continue
+                    dinfo = tarfile.TarInfo(name=rel_name)
+                    dinfo.type = tarfile.DIRTYPE
+                    dinfo.mode = 0o755
+                    dinfo.mtime = int(st.st_mtime)
+                    tar.addfile(dinfo)
+                    _walk(child, rel_name, ancestors | {dir_key})
+                elif stat.S_ISREG(st.st_mode):
+                    finfo = tarfile.TarInfo(name=rel_name)
+                    finfo.size = st.st_size
+                    finfo.mtime = int(st.st_mtime)
+                    finfo.mode = 0o644
+                    with open(child, "rb") as f:
+                        tar.addfile(finfo, f)
+                else:
+                    print(
+                        f"ts-share: warning: skipping special file {child}",
+                        file=sys.stderr,
+                    )
+
+        _walk(source_path, "", frozenset({root_key}))
+
+
+def remote_stage_path(
+    cfg: Config,
+    slug: str,
+    local_path: Path,
+    kind: str,
+    ttl_label: str,
+    display_label: str,
+    source_host: str,
+) -> None:
+    remote_args = [
+        "_stage",
+        slug,
+        "--kind",
+        kind,
+        "--ttl",
+        ttl_label,
+        "--display",
+        display_label,
+        "--source",
+        source_host,
+    ]
+    if kind == "file":
+        remote_args.extend(["--filename", local_path.name])
+
+    cmd = build_ssh_cmd(cfg, remote_args)
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    except FileNotFoundError:
+        die(f"required command {cmd[0]!r} not found on PATH")
+    assert proc.stdin is not None
+    assert proc.stdout is not None
+    assert proc.stderr is not None
+
+    out_chunks: list[bytes] = []
+    err_chunks: list[bytes] = []
+
+    def _drain(pipe: Any, dest: list[bytes]) -> None:
+        try:
+            dest.append(pipe.read())
+        finally:
+            try:
+                pipe.close()
+            except OSError:
+                pass
+
+    t_out = threading.Thread(target=_drain, args=(proc.stdout, out_chunks), daemon=True)
+    t_err = threading.Thread(target=_drain, args=(proc.stderr, err_chunks), daemon=True)
+    t_out.start()
+    t_err.start()
+
+    broken_pipe = False
+    try:
+        pack_path_to_tar_stream(local_path, kind, proc.stdin)
+    except BrokenPipeError:
+        broken_pipe = True
+    except BaseException:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        proc.kill()
+        proc.wait()
+        t_out.join(timeout=1.0)
+        t_err.join(timeout=1.0)
+        raise
+    finally:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+
+    t_out.join()
+    t_err.join()
+    rc = proc.wait()
+    stdout_s = b"".join(out_chunks).decode("utf-8", errors="replace")
+    stderr_s = b"".join(err_chunks).decode("utf-8", errors="replace")
+
+    if rc != 0:
+        err = stderr_s.strip() or (
+            "remote closed connection while receiving archive"
+            if broken_pipe
+            else f"remote staging failed with exit code {rc}"
+        )
+        if "invalid slug '_stage'" in err:
+            err = (
+                f"{err}\nhint: {cfg.proxy_host} appears to run an older ts-share "
+                "without remote staging support; update ts-share on the proxy host"
+            )
+        die(err, code=rc)
+
+    if stdout_s:
+        sys.stdout.write(stdout_s)
+        if not stdout_s.endswith("\n"):
+            sys.stdout.write("\n")
+
+
+def remote_cmd_share(cfg: Config, args: list[str]) -> None:
+    pos, ttl_str, display_override, source_override, force_tunnel, force_direct = (
+        parse_share_options(args)
+    )
+    if force_tunnel and force_direct:
+        die("cannot specify both --tunnel and --direct")
+    if len(pos) != 2:
+        die(
+            "usage: ts-share <slug> <port|host:port|url|path> [--ttl 24h] [--tunnel|--direct]"
+        )
+
+    slug = validate_slug(pos[0])
+    _, ttl_label = parse_ttl(ttl_str)
+    source_host = sanitize_display(source_override) if source_override else short_hostname()
+
+    net = classify_network_target(pos[1])
+    if net is not None:
+        is_loopback = net["host"].lower() in LOOPBACK_HOSTS
+        use_tunnel = force_tunnel or (is_loopback and not force_direct)
+
+        if use_tunnel:
+            if is_loopback:
+                local_host = resolve_local_loopback_host(
+                    net["host"], net["port"], net["explicit_host"]
+                )
+            else:
+                local_host = net["host"]
+            local_port = int(net["port"])
+            scheme = net["scheme"]
+
+            new_tunnel = start_tunnel(cfg.proxy_host, slug, local_host, local_port)
+            remote_port = new_tunnel["remote_port"]
+            upstream = f"{scheme}://127.0.0.1:{remote_port}"
+            local_label = (
+                f"[{local_host}]:{local_port}"
+                if ":" in local_host
+                else f"{local_host}:{local_port}"
+            )
+            display = (
+                sanitize_display(display_override)
+                if display_override
+                else f"{source_host}:{local_label} (tunnel :{remote_port})"
+            )
+
+            remote_args = [
+                slug,
+                upstream,
+                "--ttl",
+                ttl_label,
+                "--display",
+                display,
+                "--source",
+                source_host,
+            ]
+            try:
+                res = run_remote_ts_share(cfg, remote_args)
+            except BaseException:
+                stop_tunnel_record(new_tunnel)
+                raise
+
+            if res.returncode != 0:
+                stop_tunnel_record(new_tunnel)
+                err = res.stderr.strip() or f"remote ts-share failed (exit {res.returncode})"
+                die(err, code=res.returncode)
+
+            # Registration succeeded: tear down any previous tunnel for this slug and persist new one
+            prev = load_tunnel_record(cfg, cfg.proxy_host, slug)
+            if prev is not None:
+                stop_tunnel_record(prev)
+            new_tunnel["scheme"] = scheme
+            save_tunnel_record(cfg, new_tunnel)
+
+            if res.stdout:
+                sys.stdout.write(res.stdout)
+                if not res.stdout.endswith("\n"):
+                    sys.stdout.write("\n")
+            return
+
+        # Direct proxy (explicit non-loopback target, or --direct on local port)
+        if is_loopback:
+            ts_ip = get_tailscale_ipv4()
+            upstream = f"{net['scheme']}://{ts_ip}:{net['port']}"
+            default_display = f"{source_host}:{net['port']} ({upstream})"
+        else:
+            upstream = net["upstream"]
+            default_display = net["display"]
+        display = (
+            sanitize_display(display_override) if display_override else default_display
+        )
+        remote_args = [
+            slug,
+            upstream,
+            "--ttl",
+            ttl_label,
+            "--display",
+            display,
+            "--source",
+            source_host,
+        ]
+        res = run_remote_ts_share(cfg, remote_args)
+        if res.returncode != 0:
+            err = res.stderr.strip() or f"remote ts-share failed (exit {res.returncode})"
+            die(err, code=res.returncode)
+        # Replacing a previously tunneled share with a direct share -> stop old tunnel
+        stop_saved_tunnel(cfg, cfg.proxy_host, slug)
+        if res.stdout:
+            sys.stdout.write(res.stdout)
+            if not res.stdout.endswith("\n"):
+                sys.stdout.write("\n")
+        return
+
+    # Local file or directory -> stage onto proxy host
+    if force_tunnel or force_direct:
+        die("--tunnel and --direct apply only to port/URL targets, not files or directories")
+
+    expanded = os.path.expanduser(pos[1].strip())
+    resolved = Path(os.path.realpath(os.path.abspath(expanded)))
+    if not resolved.exists():
+        die(f"target not found: {resolved}")
+
+    if resolved.is_file():
+        kind = "file"
+        check_safe_caddy_str(resolved.name, "filename")
+        default_display = f"{source_host}:{resolved.name} (staged)"
+    elif resolved.is_dir():
+        kind = "dir"
+        default_display = f"{source_host}:{resolved.name}/ (staged)"
+    else:
+        die(f"unsupported target type: {resolved}")
+
+    display = (
+        sanitize_display(display_override) if display_override else default_display
+    )
+    remote_stage_path(cfg, slug, resolved, kind, ttl_label, display, source_host)
+    # Replacing a previously tunneled share with a staged file/dir -> stop old tunnel
+    stop_saved_tunnel(cfg, cfg.proxy_host, slug)
+
+
+def remote_cmd_list(cfg: Config, as_json: bool) -> None:
+    args = ["list", "--json"] if as_json else ["list"]
+    res = run_remote_ts_share(cfg, args)
+    if res.returncode != 0:
+        err = res.stderr.strip() or f"remote ts-share list failed (exit {res.returncode})"
+        die(err, code=res.returncode)
+    if res.stdout:
+        sys.stdout.write(res.stdout)
+
+
+def remote_cmd_stop(cfg: Config, args: list[str]) -> None:
+    stop_all, slug = parse_stop_args(args)
+
+    remote_args = ["stop", "--all"] if stop_all else ["stop", slug]  # type: ignore[list-item]
+    res = run_remote_ts_share(cfg, remote_args)
+
+    if stop_all:
+        if res.returncode != 0:
+            err = res.stderr.strip() or f"remote ts-share stop failed (exit {res.returncode})"
+            die(err, code=res.returncode)
+        stopped_tunnels = 0
+        for rec in list_tunnel_records(cfg, cfg.proxy_host):
+            if stop_tunnel_record(rec):
+                stopped_tunnels += 1
+            delete_tunnel_record(cfg, cfg.proxy_host, rec["slug"])
+        if res.stdout:
+            sys.stdout.write(res.stdout)
+        if stopped_tunnels:
+            print(f"Closed {stopped_tunnels} local tunnel(s).")
+        return
+
+    assert slug is not None
+    if res.returncode != 0:
+        if "not found" in (res.stderr or "").lower():
+            stopped_local = stop_saved_tunnel(cfg, cfg.proxy_host, slug)
+            if stopped_local:
+                print(
+                    f"Closed local tunnel for {slug} (remote share was already removed)."
+                )
+                return
+        err = res.stderr.strip() or f"remote ts-share stop failed (exit {res.returncode})"
+        die(err, code=res.returncode)
+    stop_saved_tunnel(cfg, cfg.proxy_host, slug)
+    if res.stdout:
+        sys.stdout.write(res.stdout)
+
+
+def remote_cmd_renew(cfg: Config, args: list[str]) -> None:
+    slug, _, ttl_label = parse_renew_args(args)
+
+    res = run_remote_ts_share(cfg, ["renew", slug, "--ttl", ttl_label])
+    if res.returncode != 0:
+        err = res.stderr.strip() or f"remote ts-share renew failed (exit {res.returncode})"
+        die(err, code=res.returncode)
+    if res.stdout:
+        sys.stdout.write(res.stdout)
+
+
+def remote_cmd_gc(cfg: Config) -> None:
+    res = run_remote_ts_share(cfg, ["gc"])
+    if res.returncode != 0:
+        err = res.stderr.strip() or f"remote ts-share gc failed (exit {res.returncode})"
+        die(err, code=res.returncode)
+    if res.stdout:
+        sys.stdout.write(res.stdout)
+
+    records = list_tunnel_records(cfg, cfg.proxy_host)
+    if not records:
+        return
+
+    # Fetch active remote slugs so we can clean up local tunnels for expired/removed shares
+    active_slugs: set[str] | None = None
+    lst = run_remote_ts_share(cfg, ["list", "--json"])
+    if lst.returncode == 0:
+        try:
+            rows = json.loads(lst.stdout or "[]")
+            if isinstance(rows, list):
+                active_slugs = {
+                    str(r["slug"])
+                    for r in rows
+                    if isinstance(r, dict) and "slug" in r
+                }
+        except json.JSONDecodeError:
+            active_slugs = None
+
+    cleaned: list[str] = []
+    for rec in records:
+        slug = str(rec.get("slug", ""))
+        alive = is_tunnel_alive(rec)
+        remote_gone = active_slugs is not None and slug not in active_slugs
+        if not alive or remote_gone:
+            stop_tunnel_record(rec)
+            delete_tunnel_record(cfg, cfg.proxy_host, slug)
+            cleaned.append(slug)
+
+    if cleaned:
+        print(f"Cleaned {len(cleaned)} local tunnel(s): {', '.join(sorted(cleaned))}")
+
+
+# ---------------------------------------------------------------------------
+# CLI dispatch
+# ---------------------------------------------------------------------------
+
+
+def parse_global_args(argv: list[str]) -> tuple[Config, list[str], bool]:
+    force_local = False
+    force_remote = False
+    show_help = False
+    proxy_host_arg: str | None = None
+    domain_arg: str | None = None
+    rest: list[str] = []
+
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok in ("-h", "--help"):
+            show_help = True
+            i += 1
+        elif tok == "--local":
+            force_local = True
+            i += 1
+        elif tok == "--remote":
+            force_remote = True
+            i += 1
+        elif tok == "--proxy-host":
+            if i + 1 >= len(argv):
+                die("--proxy-host requires a hostname")
+            proxy_host_arg = argv[i + 1]
+            i += 2
+        elif tok.startswith("--proxy-host="):
+            proxy_host_arg = tok.split("=", 1)[1]
+            i += 1
+        elif tok == "--domain":
+            if i + 1 >= len(argv):
+                die("--domain requires a domain name")
+            domain_arg = argv[i + 1]
+            i += 2
+        elif tok.startswith("--domain="):
+            domain_arg = tok.split("=", 1)[1]
+            i += 1
+        elif tok in ("--ttl", "--display", "--source", "--kind", "--filename"):
+            rest.append(tok)
+            if i + 1 < len(argv):
+                rest.append(argv[i + 1])
+                i += 2
+            else:
+                i += 1
+        else:
+            rest.append(tok)
+            i += 1
+
+    if force_local and force_remote:
+        die("cannot specify both --local and --remote")
+
+    dev_dir = Path(os.environ.get("TS_SHARE_DIR", DEFAULT_DEV_DIR))
+    state_env = os.environ.get("TS_SHARE_STATE_DIR", "").strip()
+    if state_env:
+        state_dir = Path(os.path.expanduser(state_env))
+    else:
+        xdg = os.environ.get("XDG_STATE_HOME", "").strip()
+        base = Path(os.path.expanduser(xdg)) if xdg else Path.home() / ".local" / "state"
+        state_dir = base / "ts-share"
+
+    env_domain = os.environ.get("TS_SHARE_DOMAIN", "").strip()
+    domain_explicit = domain_arg is not None or bool(env_domain)
+    domain = validate_domain(domain_arg or env_domain or DEFAULT_DOMAIN)
+
+    env_proxy = os.environ.get("TS_SHARE_PROXY_HOST", "").strip()
+    proxy_host = validate_proxy_host(proxy_host_arg or env_proxy or DEFAULT_PROXY_HOST)
+
+    if force_local:
+        mode = "local"
+    elif force_remote or proxy_host_arg is not None:
+        mode = "remote"
+    else:
+        env_mode = os.environ.get("TS_SHARE_MODE", "auto").strip().lower()
+        if env_mode in ("local", "remote"):
+            mode = env_mode
+        elif env_mode in ("", "auto"):
+            mode = "local" if dev_dir.is_dir() else "remote"
+        else:
+            die(f"invalid TS_SHARE_MODE {env_mode!r}: expected auto, local, or remote")
+
+    timeout_env = os.environ.get("TS_SHARE_RELOAD_TIMEOUT", "").strip()
+    if timeout_env:
+        try:
+            reload_timeout_s = float(timeout_env)
+            if reload_timeout_s <= 0:
+                raise ValueError("non-positive")
+        except ValueError:
+            die(f"invalid TS_SHARE_RELOAD_TIMEOUT {timeout_env!r}")
+    else:
+        reload_timeout_s = DEFAULT_RELOAD_TIMEOUT_S
+
+    remote_bin = os.environ.get("TS_SHARE_REMOTE_BIN", "").strip()
+
+    cfg = Config(
+        domain=domain,
+        domain_explicit=domain_explicit,
+        proxy_host=proxy_host,
+        mode=mode,
+        dev_dir=dev_dir,
+        state_dir=state_dir,
+        reload_timeout_s=reload_timeout_s,
+        remote_bin=remote_bin,
+    )
+    return cfg, rest, show_help
+
+
+def print_help() -> None:
+    print(
+        f"""Usage:
+  ts-share <slug> <port|host:port|http(s)://...|dir|file> [--ttl 24h] [--tunnel|--direct]
+  ts-share list [--json]
+  ts-share stop <slug>
+  ts-share stop --all
+  ts-share renew <slug> [--ttl 24h]
+  ts-share gc
+
+Global options:
+  --local                 Force local proxy-host mode (uses TS_SHARE_DIR)
+  --remote                Force remote SSH mode via TS_SHARE_PROXY_HOST
+  --proxy-host <host>     Override proxy host (default: {DEFAULT_PROXY_HOST})
+  --domain <domain>       Override share domain (default: {DEFAULT_DOMAIN})
+
+Examples:
+  ts-share my-app 3000
+  ts-share api 127.0.0.1:8080 --ttl 2h
+  ts-share docs ./dist --ttl 7d
+  ts-share report ./report.html --ttl 30m
+  ts-share list
+  ts-share renew my-app --ttl 24h
+  ts-share stop my-app
+
+Environment:
+  TS_SHARE_PROXY_HOST     Proxy host SSH target (default: {DEFAULT_PROXY_HOST})
+  TS_SHARE_DOMAIN         Preview base domain (default: {DEFAULT_DOMAIN})
+  TS_SHARE_MODE           auto (default), local, or remote
+  TS_SHARE_DIR            Local proxy state dir (default: {DEFAULT_DEV_DIR})
+  TS_SHARE_STATE_DIR      Local client tunnel state dir
+  TS_SHARE_REMOTE_BIN     Explicit ts-share path on the proxy host
+
+TTL values: <N>s, <N>m, <N>h, <N>d, or never (default: {DEFAULT_TTL}).
+Slug format: lowercase alphanumeric and hyphens, 1-63 chars."""
+    )
+
+
+def main(argv: list[str]) -> None:
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print_help()
+        return
+
+    cfg, rest, show_help = parse_global_args(argv)
+    if show_help or not rest or rest[0] == "help":
+        print_help()
+        return
+
+    sub = rest[0]
+    if sub == "_stage":
+        if cfg.mode != "local":
+            die("_stage can only run in local mode on the proxy host")
+        local_cmd_stage(cfg, rest[1:])
+        return
+
+    if sub == "list":
+        as_json = "--json" in rest[1:]
+        extra = [a for a in rest[1:] if a != "--json"]
+        if extra:
+            die("usage: ts-share list [--json]")
+        if cfg.mode == "local":
+            local_cmd_list(cfg, as_json)
+        else:
+            remote_cmd_list(cfg, as_json)
+    elif sub == "stop":
+        if cfg.mode == "local":
+            local_cmd_stop(cfg, rest[1:])
+        else:
+            remote_cmd_stop(cfg, rest[1:])
+    elif sub == "renew":
+        if cfg.mode == "local":
+            local_cmd_renew(cfg, rest[1:])
+        else:
+            remote_cmd_renew(cfg, rest[1:])
+    elif sub == "gc":
+        if len(rest) != 1:
+            die("usage: ts-share gc")
+        if cfg.mode == "local":
+            local_cmd_gc(cfg)
+        else:
+            remote_cmd_gc(cfg)
+    else:
+        if cfg.mode == "local":
+            local_cmd_share(cfg, rest)
+        else:
+            remote_cmd_share(cfg, rest)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
