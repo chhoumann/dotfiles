@@ -63,6 +63,12 @@ unfunction _dotfiles_path_prepend _dotfiles_path_append
 # token); export a real token in publishing sessions to override.
 export NPM_TOKEN="${NPM_TOKEN:-}"
 
+# Rouse client config (ROUSE_URL, ROUSE_TOKEN) lives outside the repo, so agent
+# shells (`zsh -c`) reach the rouse daemon without sourcing it by hand.
+if [[ -r "${XDG_CONFIG_HOME:-$HOME/.config}/rouse/env" ]]; then
+  source "${XDG_CONFIG_HOME:-$HOME/.config}/rouse/env"
+fi
+
 # T3 Code sends usage telemetry by default (ingest.t3.codes, relayed to PostHog) and reads
 # Codex and Claude auth files to derive an account-linked ID. Keep it off everywhere.
 export T3CODE_TELEMETRY_ENABLED=false
