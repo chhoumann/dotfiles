@@ -39,7 +39,8 @@ echo "github_repositories=ok:$repo_count"
 git ls-remote --exit-code "https://github.com/$probe_repo.git" HEAD >/dev/null
 echo "git_private_clone=ok"
 
-codex login status 2>&1 | grep -q '^Logged in'
+codex_status="$(codex login status 2>&1)"
+grep -q '^Logged in' <<<"$codex_status"
 echo "codex_auth=ok"
 
 claude auth status | jq -e '.loggedIn == true' >/dev/null

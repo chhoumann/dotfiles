@@ -55,15 +55,39 @@ while (($#)); do
   shift
 done
 
+contains_config() {
+  local needle="$1"
+  shift
+  local item
+  for item in "$@"; do
+    [[ "$item" == "$needle" ]] && return 0
+  done
+  return 1
+}
+
+deduped_configs=()
 if ((${#configs[@]} == 0)); then
-  configs=("$DEFAULT_CONFIG_PREFIX")
+  deduped_configs=("$DEFAULT_CONFIG_PREFIX")
 else
-  configs=("$DEFAULT_CONFIG_PREFIX" "${configs[@]}")
+  if ! contains_config "$DEFAULT_CONFIG_PREFIX" "${configs[@]}"; then
+    deduped_configs+=("$DEFAULT_CONFIG_PREFIX")
+  fi
+  for conf in "${configs[@]}"; do
+    if ((${#deduped_configs[@]} == 0)) || ! contains_config "$conf" "${deduped_configs[@]}"; then
+      deduped_configs+=("$conf")
+    fi
+  done
 fi
+configs=("${deduped_configs[@]}")
 
 cd "${BASEDIR}"
-git -C "${DOTBOT_DIR}" submodule sync --quiet --recursive
-git submodule update --init --recursive "${DOTBOT_DIR}"
+if $dry_run; then
+  printf 'DRY RUN: git -C %q submodule sync --quiet --recursive\n' "${DOTBOT_DIR}"
+  printf 'DRY RUN: git submodule update --init --recursive %q\n' "${DOTBOT_DIR}"
+else
+  git -C "${DOTBOT_DIR}" submodule sync --quiet --recursive
+  git submodule update --init --recursive "${DOTBOT_DIR}"
+fi
 
 for conf in "${configs[@]}"; do
   config_path="${BASEDIR}/${conf}${CONFIG_SUFFIX}"
@@ -79,8 +103,10 @@ for conf in "${configs[@]}"; do
     "${BASEDIR}/${DOTBOT_DIR}/${DOTBOT_BIN}"
     -d "${BASEDIR}"
     -c "${conf}${CONFIG_SUFFIX}"
-    "${dotbot_args[@]}"
   )
+  if ((${#dotbot_args[@]} > 0)); then
+    cmd+=("${dotbot_args[@]}")
+  fi
 
   if $dry_run; then
     printf 'DRY RUN:'

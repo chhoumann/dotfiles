@@ -66,14 +66,15 @@ chown christian:christian /home/christian/.config/environment.d/99-data-tmp.conf
 ensure_bind_mount() {
     local source="$1"
     local target="$2"
+    local migrate_hint="${3:-Migrate it to $source before rerunning.}"
 
     install -d -o christian -g christian "$source" "$target"
     if mountpoint -q "$target"; then
         return
     fi
-    if find "$target" -mindepth 1 -print -quit | grep -q .; then
+    if [[ -n "$(find "$target" -mindepth 1 -print -quit)" ]]; then
         echo "ERROR: $target is non-empty and not mounted." >&2
-        echo "Migrate it to $source before rerunning." >&2
+        echo "$migrate_hint" >&2
         exit 1
     fi
     grep -Fqx "$source $target none bind 0 0" /etc/fstab || \
@@ -101,17 +102,8 @@ systemctl daemon-reload
 # T3 worktrees are large. A fresh host gets the bind before T3 starts. For an
 # existing non-empty ~/.t3, stop T3 and migrate it explicitly before rerunning
 # this script so mounting cannot hide live data.
-install -d -o christian -g christian /data/home/dot-t3 /home/christian/.t3
-if ! mountpoint -q /home/christian/.t3; then
-    if find /home/christian/.t3 -mindepth 1 -print -quit | grep -q .; then
-        echo "ERROR: /home/christian/.t3 is non-empty and not mounted." >&2
-        echo "Stop T3, copy it to /data/home/dot-t3, verify it, then rerun." >&2
-        exit 1
-    fi
-    grep -q '^/data/home/dot-t3 /home/christian/.t3 ' /etc/fstab || \
-        echo '/data/home/dot-t3 /home/christian/.t3 none bind 0 0' >> /etc/fstab
-    mount /home/christian/.t3
-fi
+ensure_bind_mount /data/home/dot-t3 /home/christian/.t3 \
+    "Stop T3, copy it to /data/home/dot-t3, verify it, then rerun."
 
 echo "== system config files"
 install -m 644 "$SERVER_DIR/etc/sysctl.d/99-agentbox.conf" /etc/sysctl.d/
