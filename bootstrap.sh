@@ -153,16 +153,19 @@ while (($#)); do
       shell_mode="no"
       ;;
     --git-name)
+      (($# >= 2)) || { printf 'Option %s requires a value\n' "$1" >&2; exit 1; }
       shift
-      git_name="${1:-}"
+      git_name="$1"
       ;;
     --git-email)
+      (($# >= 2)) || { printf 'Option %s requires a value\n' "$1" >&2; exit 1; }
       shift
-      git_email="${1:-}"
+      git_email="$1"
       ;;
     --only)
+      (($# >= 2)) || { printf 'Option %s requires a value\n' "$1" >&2; exit 1; }
       shift
-      IFS=',' read -r -a steps <<< "${1:-}"
+      IFS=',' read -r -a steps <<< "$1"
       ;;
     -h|--help)
       usage
@@ -180,6 +183,10 @@ done
 if $yes_mode; then
   [[ "$defaults_mode" == "ask" ]] && defaults_mode="yes"
   [[ "$touchid_mode" == "ask" ]] && touchid_mode="no"
+fi
+
+if [[ -n "$git_name" || -n "$git_email" ]] && [[ "$git_mode" == "ask" ]]; then
+  git_mode="yes"
 fi
 
 if $non_interactive; then
@@ -234,6 +241,14 @@ if contains_step xcode "${steps[@]}"; then
 fi
 
 run_step brew "${BOOTSTRAP_DIR}/install-homebrew.sh"
+if ! $dry_run && contains_step brew "${steps[@]}"; then
+  for brew_bin in /opt/homebrew/bin/brew /usr/local/bin/brew; do
+    if [[ -x "$brew_bin" ]]; then
+      eval "$("$brew_bin" shellenv)"
+      break
+    fi
+  done
+fi
 run_step packages "${BOOTSTRAP_DIR}/install-packages.sh" "$DOTFILES_DIR"
 run_step zinit "${BOOTSTRAP_DIR}/install-zinit.sh"
 run_step vite "${BOOTSTRAP_DIR}/setup-vite-plus.sh"

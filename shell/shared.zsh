@@ -16,7 +16,18 @@ if [[ -n "${HOMEBREW_PREFIX-}" ]]; then
   unset _dotfiles_brew_site_functions
 fi
 
-if [[ -z "${DOTFILES_VITE_PLUS_ENV_SOURCED-}" && -f "$HOME/.vite-plus/env" ]]; then
-  export DOTFILES_VITE_PLUS_ENV_SOURCED=1
+if [[ "${DOTFILES_VITE_PLUS_ENV_SOURCED-}" != "$$" && -f "$HOME/.vite-plus/env" ]]; then
+  unset DOTFILES_VITE_PLUS_ENV_SOURCED
+  DOTFILES_VITE_PLUS_ENV_SOURCED="$$"
   . "$HOME/.vite-plus/env"
 fi
+
+typeset -U path PATH
+_dotfiles_vp_bin="${VP_HOME:-$HOME/.vite-plus}/bin"
+if [[ -d "$_dotfiles_vp_bin" ]]; then
+  path=("$_dotfiles_vp_bin" "${(@)path:#$_dotfiles_vp_bin}")
+fi
+if [[ -d "$HOME/.local/bin" ]]; then
+  path=("$HOME/.local/bin" "${(@)path:#$HOME/.local/bin}")
+fi
+unset _dotfiles_vp_bin

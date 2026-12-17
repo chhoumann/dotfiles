@@ -115,8 +115,12 @@ if ! shopt -oq posix; then
     . /etc/bash_completion
   fi
 fi
-. "$HOME/.cargo/env"
+if [ -r "$HOME/.cargo/env" ]; then
+    . "$HOME/.cargo/env"
+fi
 PATH=~/.console-ninja/.bin:$PATH
 export PATH=$HOME/.npm-global/bin:$PATH
 
-source /Users/christian/.safe-chain/scripts/init-posix.sh # Safe-chain bash initialization script
+if [ -r "$HOME/.safe-chain/scripts/init-posix.sh" ]; then
+    source "$HOME/.safe-chain/scripts/init-posix.sh" # Safe-chain bash initialization script
+fi

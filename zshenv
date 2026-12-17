@@ -36,18 +36,16 @@ _dotfiles_path_append() {
 # Make common Homebrew locations available to non-login, non-interactive zsh
 # processes too. Login shells still get the full `brew shellenv` in zprofile.
 if [[ -n "${HOMEBREW_PREFIX-}" ]]; then
-  _dotfiles_path_prepend "$HOMEBREW_PREFIX/bin"
   _dotfiles_path_prepend "$HOMEBREW_PREFIX/sbin"
+  _dotfiles_path_prepend "$HOMEBREW_PREFIX/bin"
 fi
 _dotfiles_path_append "/usr/local/bin"
 
 _dotfiles_path_prepend "$HOME/bin"
-_dotfiles_path_prepend "$HOME/.local/bin"
 _dotfiles_path_prepend "$HOME/go/bin"
 _dotfiles_path_prepend "$BUN_INSTALL/bin"
 _dotfiles_path_prepend "$HOME/.cargo/bin"
 _dotfiles_path_prepend "$DENO_INSTALL/bin"
-_dotfiles_path_prepend "$VP_HOME/bin"
 
 _dotfiles_path_append "$HOME/.dotnet"
 
