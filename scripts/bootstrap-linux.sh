@@ -144,6 +144,79 @@ install_release zellij zellij-org/zellij "zellij-x86_64-unknown-linux-musl.tar.g
 install_release atuin atuinsh/atuin "atuin-x86_64-unknown-linux-gnu.tar.gz"
 install_release uca chhoumann/uca "linux_amd64.tar.gz"
 
+# install_verified_binary <cmd> <owner/repo> <asset-prefix>
+# Downloads the latest release binary (<asset-prefix>-linux-<arch>) and verifies
+# its SHA-256 against the same release's SHA256SUMS asset before installing into
+# ~/.local/bin/<cmd>. Supports x86_64/amd64 and aarch64/arm64, and skips when
+# the command already exists anywhere on PATH.
+install_verified_binary() {
+  local cmd="$1" repo="$2" prefix="$3" arch asset_name
+  if command -v "$cmd" >/dev/null 2>&1; then
+    echo "$cmd already installed"
+    return 0
+  fi
+  case "$(uname -m)" in
+    x86_64|amd64) arch="amd64" ;;
+    aarch64|arm64) arch="arm64" ;;
+    *)
+      echo "WARN: unsupported architecture '$(uname -m)' for $cmd; skipping" >&2
+      return 0
+      ;;
+  esac
+  asset_name="${prefix}-linux-${arch}"
+  (
+    set -euo pipefail
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+
+    release_json="$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest")"
+    asset_url="$(jq -r --arg name "$asset_name" \
+      '.assets[] | select(.name == $name) | .browser_download_url' <<<"$release_json" | head -1)"
+    sums_url="$(jq -r \
+      '.assets[] | select(.name == "SHA256SUMS") | .browser_download_url' <<<"$release_json" | head -1)"
+    if [[ -z "$asset_url" || -z "$sums_url" ]]; then
+      echo "ERROR: missing release asset '$asset_name' or SHA256SUMS for $repo" >&2
+      exit 1
+    fi
+
+    curl -fsSL "$asset_url" -o "$tmp/$asset_name"
+    curl -fsSL "$sums_url" -o "$tmp/SHA256SUMS"
+
+    expected_sha="$(awk -v name="$asset_name" '
+      {
+        sub(/\r$/, "")
+        file = $2
+        sub(/^\*/, "", file)
+        sub(/^\.\//, "", file)
+        if (NF == 2 && file == name) { print tolower($1); exit }
+      }
+    ' "$tmp/SHA256SUMS")"
+    if [[ ! "$expected_sha" =~ ^[0-9a-f]{64}$ ]]; then
+      echo "ERROR: no valid SHA-256 entry for '$asset_name' in $repo SHA256SUMS" >&2
+      exit 1
+    fi
+
+    if command -v sha256sum >/dev/null 2>&1; then
+      actual_sha="$(sha256sum "$tmp/$asset_name" | awk '{print tolower($1)}')"
+    elif command -v shasum >/dev/null 2>&1; then
+      actual_sha="$(shasum -a 256 "$tmp/$asset_name" | awk '{print tolower($1)}')"
+    else
+      echo "ERROR: neither sha256sum nor shasum found; cannot verify $cmd" >&2
+      exit 1
+    fi
+
+    if [[ "$actual_sha" != "$expected_sha" ]]; then
+      echo "ERROR: SHA-256 mismatch for $asset_name (expected $expected_sha, got $actual_sha)" >&2
+      exit 1
+    fi
+
+    install -m 755 "$tmp/$asset_name" "$LOCAL_BIN/$cmd"
+  ) || return 1
+  echo "installed $cmd"
+}
+
+install_verified_binary witr pranshuparmar/witr "witr"
+
 step "starship"
 if command -v starship >/dev/null 2>&1; then
   echo "starship already installed"
