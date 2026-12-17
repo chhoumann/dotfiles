@@ -94,6 +94,12 @@ check_symlink_into_repo "$HOME/.codex/AGENTS.md" '~/.codex/AGENTS.md'
 check_symlink_into_repo "$HOME/.claude/CLAUDE.md" '~/.claude/CLAUDE.md'
 check_symlink_into_repo "$HOME/.gemini/GEMINI.md" '~/.gemini/GEMINI.md'
 
+if "$DOTFILES_DIR/scripts/validate-instructions.sh" "$DOTFILES_DIR" >/dev/null 2>&1; then
+  pass "managed instruction files free of conflict markers"
+else
+  fail "managed instruction files contain conflict markers or unmerged entries"
+fi
+
 if [[ -e "$HOME/.zprofile.local" ]]; then
   if [[ -r "$HOME/.zprofile.local" ]]; then
     pass "~/.zprofile.local present"

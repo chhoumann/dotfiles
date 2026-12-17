@@ -220,6 +220,10 @@ if [[ "$OSTYPE" != "darwin"* ]]; then
   exit 1
 fi
 
+if ! $dry_run && contains_step link "${steps[@]}"; then
+  "${DOTFILES_DIR}/scripts/validate-instructions.sh" "$DOTFILES_DIR"
+fi
+
 if contains_step xcode "${steps[@]}"; then
   if $dry_run; then
     run_step xcode "${BOOTSTRAP_DIR}/install-xcode-tools.sh"

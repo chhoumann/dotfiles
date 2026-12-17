@@ -181,16 +181,18 @@ brew update && brew upgrade
 # Or use topgrade to update everything
 topgrade
 
-# Pull latest dotfiles
+# Pull latest dotfiles safely (never stash-pop onto live symlinked instructions)
 cd ~/Developer/dotfiles
-git pull
+git pull --ff-only
 
-# Re-run symlinks if needed
+# Re-run symlinks if needed (validates instruction files before touching symlinks)
 ./install mac
 
 # Re-run the health checks
 ./scripts/doctor.sh
 ```
+
+> Safe sync rule: `agents/AGENTS.md` is live-symlinked to `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`, and `~/.gemini/GEMINI.md`. Keep updates fast-forward (`git pull --ff-only`) and commit or reconcile local edits in a separate branch/worktree instead of running `git stash pop` onto the live checkout. `./install` and `./bootstrap.sh` run `./scripts/validate-instructions.sh` before dotbot runs and fail closed if managed instruction files contain conflict markers or unresolved git unmerged entries.
 
 ## Project Structure
 
