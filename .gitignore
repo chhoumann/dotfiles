@@ -22,5 +22,12 @@ Brewfile.local
 # Scrawl local secrets and machine-local config (API keys and ingest token).
 config/scrawl/secrets.env
 config/scrawl/config.json
+
+# Atuin keys, session files, and databases belong in ~/.local/share/atuin/.
+config/atuin/key
+config/atuin/session
+config/atuin/*.db
+config/atuin/*.db-*
+
 __pycache__/
 *.pyc

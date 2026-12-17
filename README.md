@@ -92,6 +92,7 @@ All configs are version controlled and symlinked:
 - npm (`min-release-age=7`)
 - uv (`exclude-newer = "7 days"`)
 - Claude Code
+- Atuin (shell history, AI Threads sync, and MCP)
 - Scrawl custom transcriber (`config/scrawl/`)
 - And more in `config/`
 
@@ -128,6 +129,9 @@ bash ~/Developer/dotfiles/macos/enable-touchid-sudo.sh
 
 # Set up Scrawl custom transcriber (symlink, secrets.env, config.json)
 ~/Developer/dotfiles/scripts/setup-scrawl.sh
+
+# Register Atuin MCP across installed coding agents (Claude Code, Codex, OpenCode)
+~/Developer/dotfiles/scripts/setup-atuin-mcp.sh
 ```
 
 Bootstrap flags:

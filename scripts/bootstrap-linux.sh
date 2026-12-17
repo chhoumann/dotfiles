@@ -105,20 +105,54 @@ if command -v batcat >/dev/null && [[ ! -e "$LOCAL_BIN/bat" ]]; then
 fi
 
 step "upstream release binaries"
-# install_release <cmd> <owner/repo> <asset-suffix>
+version_ge() {
+  [[ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | sed -n '1p')" == "$2" ]]
+}
+
+installed_version() {
+  local raw
+  raw="$("$1" --version 2>/dev/null || true)"
+  if [[ "$raw" =~ ([0-9]+\.[0-9]+\.[0-9]+) ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+  fi
+}
+
+# install_release <cmd> <owner/repo> <asset-suffix> [min-version]
 # Downloads the latest release asset whose name ends with the suffix,
 # extracts it, and installs the binary named <cmd> into ~/.local/bin.
-# Skips when the command already exists anywhere on PATH. Suffix matching
-# (not substring) keeps .sha256 and sibling packages like atuin-server
-# from being picked up.
+# Skips when the command already exists anywhere on PATH, unless
+# min-version is provided and the installed version is older (never
+# downgrades). Suffix matching (not substring) keeps .sha256 and sibling
+# packages like atuin-server from being picked up.
 install_release() {
-  local cmd="$1" repo="$2" match="$3" url tmp
+  local cmd="$1" repo="$2" match="$3" min_ver="${4:-}"
+  local current_ver="" release_json="" latest_tag="" latest_ver="" url="" tmp="" bin=""
   if command -v "$cmd" >/dev/null 2>&1; then
-    echo "$cmd already installed"
+    if [[ -z "$min_ver" ]]; then
+      echo "$cmd already installed"
+      return 0
+    fi
+    current_ver="$(installed_version "$cmd")"
+    if [[ -n "$current_ver" ]] && version_ge "$current_ver" "$min_ver"; then
+      echo "$cmd $current_ver already installed (>= $min_ver)"
+      return 0
+    fi
+    echo "upgrading $cmd (${current_ver:-unknown} -> >= $min_ver)"
+  fi
+  release_json="$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest")"
+  latest_tag="$(jq -r '.tag_name // ""' <<<"$release_json")"
+  if [[ "$latest_tag" =~ ([0-9]+\.[0-9]+\.[0-9]+) ]]; then
+    latest_ver="${BASH_REMATCH[1]}"
+  fi
+  if [[ -n "$current_ver" && -n "$latest_ver" ]] && ! version_ge "$latest_ver" "$current_ver"; then
+    echo "WARN: latest $repo release ($latest_ver) is older than installed $cmd ($current_ver); skipping downgrade" >&2
     return 0
   fi
-  url="$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest" |
-    jq -r --arg m "$match" '.assets[].browser_download_url | select(endswith($m))' | head -1)"
+  if [[ -n "$min_ver" && -n "$latest_ver" ]] && ! version_ge "$latest_ver" "$min_ver"; then
+    echo "WARN: latest $repo release ($latest_ver) is below required $min_ver; skipping $cmd" >&2
+    return 0
+  fi
+  url="$(jq -r --arg m "$match" '[.assets[].browser_download_url | select(endswith($m))] | first // empty' <<<"$release_json")"
   if [[ -z "$url" ]]; then
     echo "WARN: no release asset matching '$match' for $repo; skipping $cmd" >&2
     return 0
@@ -126,10 +160,14 @@ install_release() {
   tmp="$(mktemp -d)"
   curl -fsSL "$url" -o "$tmp/asset"
   tar -xzf "$tmp/asset" -C "$tmp"
-  find "$tmp" -type f -name "$cmd" -exec install -m 755 {} "$LOCAL_BIN/$cmd" \;
+  bin="$(find "$tmp" -type f -name "$cmd" -print -quit)"
+  if [[ -n "$bin" ]]; then
+    install -m 755 "$bin" "$LOCAL_BIN/$cmd.tmp"
+    mv -f "$LOCAL_BIN/$cmd.tmp" "$LOCAL_BIN/$cmd"
+  fi
   rm -rf "$tmp"
   if command -v "$cmd" >/dev/null 2>&1; then
-    echo "installed $cmd"
+    echo "installed $cmd $(installed_version "$cmd")"
   else
     echo "WARN: $cmd install failed" >&2
   fi
@@ -141,7 +179,13 @@ install_release fzf junegunn/fzf "linux_amd64.tar.gz"
 install_release delta dandavison/delta "x86_64-unknown-linux-gnu.tar.gz"
 install_release lazygit jesseduffield/lazygit "linux_x86_64.tar.gz"
 install_release zellij zellij-org/zellij "zellij-x86_64-unknown-linux-musl.tar.gz"
-install_release atuin atuinsh/atuin "atuin-x86_64-unknown-linux-gnu.tar.gz"
+case "$(uname -m)" in
+  x86_64|amd64) atuin_arch="x86_64-unknown-linux-gnu" ;;
+  aarch64|arm64) atuin_arch="aarch64-unknown-linux-gnu" ;;
+  *) atuin_arch="x86_64-unknown-linux-gnu" ;;
+esac
+# Atuin Threads, cross-agent resume, and [mcp] feedback = false require >= 18.28.0.
+install_release atuin atuinsh/atuin "atuin-${atuin_arch}.tar.gz" "18.28.0"
 install_release uca chhoumann/uca "linux_amd64.tar.gz"
 
 # install_verified_binary <cmd> <owner/repo> <asset-prefix>
@@ -339,6 +383,9 @@ live_path.write_text(live)
 PY
   echo "converged managed Codex policy keys"
 fi
+
+step "atuin MCP registration"
+"$DOTFILES_DIR/scripts/setup-atuin-mcp.sh"
 
 step "login shell"
 zsh_path="$(command -v zsh)"

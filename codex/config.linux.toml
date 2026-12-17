@@ -36,3 +36,7 @@ max_threads = 32
 
 [plugins."build-ios-apps@openai-curated-remote"]
 enabled = false
+
+[mcp_servers.atuin]
+command = "atuin"
+args = ["mcp"]

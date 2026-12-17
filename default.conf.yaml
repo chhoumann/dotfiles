@@ -148,6 +148,11 @@
           create: true
           relink: true
           force: true
+      ~/.config/atuin/config.toml:
+          path: config/atuin/config.toml
+          create: true
+          relink: true
+          force: true
       ~/.config/atuin/themes/github-dark.toml:
           path: config/atuin/themes/github-dark.toml
           create: true
@@ -156,6 +161,9 @@
 - shell:
       - command: ./scripts/link-zellij-config.sh
         description: Link OS-specific Zellij config
+        stdout: true
+      - command: ./scripts/setup-atuin-mcp.sh
+        description: Register Atuin MCP for installed coding agents
         stdout: true
 
 # - create:

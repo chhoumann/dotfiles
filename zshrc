@@ -635,7 +635,12 @@ ZSH_HIGHLIGHT_STYLES[bracket-level-5]='fg=#39c5cf'
 ZSH_HIGHLIGHT_STYLES[cursor-matchingbracket]='standout'
 
 if [[ -n "${commands[atuin]-}" && -t 0 && -t 1 ]]; then
-  _dotfiles_source_cached_hook "${ZSH_CACHE_DIR}/atuin-init.zsh" atuin init zsh --disable-ai # ctrl+r: history (overrides fzf's)
+  _atuin_config="${ATUIN_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/atuin}/config.toml"
+  if [[ -r "$_atuin_config" && "$_atuin_config" -nt "${ZSH_CACHE_DIR}/atuin-init.zsh" ]]; then
+    rm -f "${ZSH_CACHE_DIR}/atuin-init.zsh"
+  fi
+  unset _atuin_config
+  _dotfiles_source_cached_hook "${ZSH_CACHE_DIR}/atuin-init.zsh" atuin init zsh # ctrl+r: history, ctrl+t: agent threads (overrides fzf's)
 fi
 _dotfiles_source_cached_hook "${ZSH_CACHE_DIR}/direnv-hook.zsh" direnv hook zsh    # per-directory env vars
 unfunction _dotfiles_source_cached_hook 2>/dev/null
