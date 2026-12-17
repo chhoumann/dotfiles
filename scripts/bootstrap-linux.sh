@@ -203,13 +203,27 @@ step "link dotfiles (dotbot, default profile)"
 
 step "claude settings"
 # The repo file is a baseline, not the live file: Claude Code and hook
-# installers write to ~/.claude/settings.json (hooks, approved
-# permissions), so we merge - baseline wins for the keys it defines,
-# machine-generated keys like `hooks` survive.
+# installers also write to ~/.claude/settings.json, so we merge — baseline
+# wins for the keys it defines, while machine-local keys not in the baseline
+# (such as `hooks`) survive. `permissions.allow` is intentionally reset to
+# the repo baseline on every run so dotfiles stays the single source of truth
+# across Linux hosts without silent per-machine drift.
 mkdir -p "$HOME/.claude"
 claude_settings="$HOME/.claude/settings.json"
 if [[ -s "$claude_settings" ]]; then
-  merged="$(jq -s '.[0] * .[1]' "$claude_settings" "$DOTFILES_DIR/claude/settings.json")"
+  merged="$(
+    jq -s '
+      .[0] as $local | .[1] as $baseline |
+      ($local * $baseline)
+      | if ($baseline.permissions | type == "object") and ($baseline.permissions | has("allow")) then
+          .permissions.allow = $baseline.permissions.allow
+        elif (.permissions | type == "object") then
+          del(.permissions.allow)
+        else
+          .
+        end
+    ' "$claude_settings" "$DOTFILES_DIR/claude/settings.json"
+  )"
   printf '%s\n' "$merged" > "$claude_settings"
 else
   cp "$DOTFILES_DIR/claude/settings.json" "$claude_settings"
