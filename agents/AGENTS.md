@@ -36,6 +36,7 @@ When a step doesn't need my input, keep going, and put status notes in the same 
 - The repo's existing choice wins. Lockfiles, configs, and scripts decide the tool, not preference. Don't migrate a working setup to a different tool as a side effect.
 - When starting fresh or when the choice is genuinely open, default to pnpm (Node) and uv (Python). For anything not listed, prefer the fast, actively-maintained tool over the legacy default.
 - **Model & ML tool freshness:** Never pick legacy ML libraries or model slugs from training memory (`tesseract`, `whisper`, stale LLM/OCR/ASR/TTS/embedding defaults). Before choosing a model or ML tool, query the live provider catalog (`models.list`) or run a quick live check for current SOTA (quality, latency, cost) and verify availability.
+- **Browser testing & QA:** Default to the `agent-browser` CLI for interactive agent browser testing and QA (unless the repo or task specifies another browser tool). On macOS, pass `--mute-audio` to Chromium via `--args "--mute-audio"` (or `AGENT_BROWSER_ARGS="--mute-audio"`) so headless runs never play audio unexpectedly.
 
 ## Telemetry
 
