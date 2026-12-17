@@ -92,6 +92,7 @@ All configs are version controlled and symlinked:
 - npm (`min-release-age=7`)
 - uv (`exclude-newer = "7 days"`)
 - Claude Code
+- Shared agent instructions (`agents/AGENTS.md` linked to `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`, and `~/.gemini/GEMINI.md`)
 - Atuin (shell history, AI Threads sync, and MCP)
 - Scrawl custom transcriber (`config/scrawl/`)
 - And more in `config/`

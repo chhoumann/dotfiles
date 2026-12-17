@@ -49,3 +49,7 @@ Only append. Never edit or rewrite the inbox; the nightly dream curates it.
 Never record secrets, prod data or customer details. To review or apply what
 dreaming found, load the `dreaming` skill.
 
+## Environment friction
+- When anything in the environment (docs, skills, CLIs, MCP tools, permissions, tests, infra, or harness behavior) breaks expectations, wastes meaningful time, or forces a non-obvious workaround, call `report_feedback` once per root cause. It also returns any verified workaround immediately.
+- Include the concrete symptom, what you expected, and your workaround if any (set `repo`, `surface`, and `severity`: `nit` / `normal` / `urgent`). Never include secrets, tokens, or raw logs.
+- Do **not** report your own typos/malformed commands, normal domain debugging, transient network blips, or rules already documented in the file you skipped. Never block the user's task on filing.

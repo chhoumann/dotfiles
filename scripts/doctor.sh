@@ -90,6 +90,9 @@ check_symlink_into_repo "$HOME/.config/topgrade.toml" "~/.config/topgrade.toml"
 check_symlink_into_repo "$HOME/.config/uv/uv.toml" "~/.config/uv/uv.toml"
 check_symlink_into_repo "$HOME/.config/atuin/config.toml" '~/.config/atuin/config.toml'
 check_symlink_into_repo "$HOME/.config/atuin/themes/github-dark.toml" '~/.config/atuin/themes/github-dark.toml'
+check_symlink_into_repo "$HOME/.codex/AGENTS.md" '~/.codex/AGENTS.md'
+check_symlink_into_repo "$HOME/.claude/CLAUDE.md" '~/.claude/CLAUDE.md'
+check_symlink_into_repo "$HOME/.gemini/GEMINI.md" '~/.gemini/GEMINI.md'
 
 if [[ -e "$HOME/.zprofile.local" ]]; then
   if [[ -r "$HOME/.zprofile.local" ]]; then
