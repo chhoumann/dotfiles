@@ -81,14 +81,6 @@ fi
 configs=("${deduped_configs[@]}")
 
 cd "${BASEDIR}"
-if $dry_run; then
-  printf 'DRY RUN: git -C %q submodule sync --quiet --recursive\n' "${DOTBOT_DIR}"
-  printf 'DRY RUN: git submodule update --init --recursive %q\n' "${DOTBOT_DIR}"
-else
-  git -C "${DOTBOT_DIR}" submodule sync --quiet --recursive
-  git submodule update --init --recursive "${DOTBOT_DIR}"
-fi
-
 for conf in "${configs[@]}"; do
   config_path="${BASEDIR}/${conf}${CONFIG_SUFFIX}"
   if [[ ! -f "${config_path}" ]]; then
@@ -97,6 +89,16 @@ for conf in "${configs[@]}"; do
     exit 1
   fi
 done
+
+"${BASEDIR}/scripts/validate-instructions.sh" "${BASEDIR}"
+
+if $dry_run; then
+  printf 'DRY RUN: git -C %q submodule sync --quiet --recursive\n' "${DOTBOT_DIR}"
+  printf 'DRY RUN: git submodule update --init --recursive %q\n' "${DOTBOT_DIR}"
+else
+  git -C "${DOTBOT_DIR}" submodule sync --quiet --recursive
+  git submodule update --init --recursive "${DOTBOT_DIR}"
+fi
 
 for conf in "${configs[@]}"; do
   cmd=(
