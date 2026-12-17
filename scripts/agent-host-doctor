@@ -195,6 +195,21 @@ else
   add_check repo_instructions pass "repository instructions match active worktrees" "checked=${instruction_checked}"
 fi
 
+dotfiles_agents="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)/agents/AGENTS.md"
+global_instr_missing=()
+for rel in ".codex/AGENTS.md" ".claude/CLAUDE.md" ".gemini/GEMINI.md"; do
+  instr_path="$HOME/$rel"
+  if [[ ! -L "$instr_path" || ! "$instr_path" -ef "$dotfiles_agents" ]]; then
+    # shellcheck disable=SC2088  # Literal ~ prefix for human-readable report.
+    global_instr_missing+=("~/$rel")
+  fi
+done
+if ((${#global_instr_missing[@]} == 0)); then
+  add_check global_instructions pass "global agent instructions symlink to dotfiles" "codex,claude,gemini"
+else
+  add_check global_instructions fail "global agent instructions are missing or not linked to dotfiles" "$(IFS=,; printf '%s' "${global_instr_missing[*]}")"
+fi
+
 if [[ -r "$HOME/.t3/userdata/state.sqlite" ]] && command -v python3 >/dev/null 2>&1; then
   t3_modes="$(python3 - "$HOME/.t3/userdata/state.sqlite" <<'PY'
 import sqlite3
