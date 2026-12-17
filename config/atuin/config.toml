@@ -1,0 +1,32 @@
+# Atuin v18.28+ client configuration (shell history + AI Threads E2EE sync).
+# Local encryption keys, session tokens, and SQLite databases live in
+# ~/.local/share/atuin/ and are never tracked in dotfiles.
+
+sync_address = "https://atuin.ts.bagerbach.com"
+auto_sync = true
+sync_frequency = "5m"
+secrets_filter = true
+enter_accept = true
+search_mode = "daemon-fuzzy"
+bind_ctrl_r = true
+bind_up_arrow = true
+bind_ai_resume = true
+
+[theme]
+name = "github-dark"
+
+[sync]
+mode = "full"
+
+[daemon]
+enabled = true
+autostart = true
+sync_frequency = 300
+
+[threads]
+enabled = true
+capture_tools = true
+resume_chooser = true
+
+[mcp]
+feedback = false

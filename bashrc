@@ -124,3 +124,7 @@ export PATH=$HOME/.npm-global/bin:$PATH
 if [ -r "$HOME/.safe-chain/scripts/init-posix.sh" ]; then
     source "$HOME/.safe-chain/scripts/init-posix.sh" # Safe-chain bash initialization script
 fi
+
+if command -v atuin >/dev/null 2>&1 && [[ -t 0 && -t 1 ]]; then
+    eval "$(atuin init bash)"
+fi

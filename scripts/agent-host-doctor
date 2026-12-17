@@ -246,7 +246,8 @@ fi
 codex_version="$(codex --version 2>/dev/null || echo missing)"
 claude_version="$(claude --version 2>/dev/null || echo missing)"
 node_version="$(node --version 2>/dev/null || echo missing)"
-add_check versions pass "agent runtime versions collected" "codex=${codex_version};claude=${claude_version};node=${node_version}"
+atuin_version="$(atuin --version 2>/dev/null || echo missing)"
+add_check versions pass "agent runtime versions collected" "codex=${codex_version};claude=${claude_version};node=${node_version};atuin=${atuin_version}"
 
 checks_json="$(printf '%s\n' "${checks[@]}" | jq -s .)"
 report="$(jq -cn \
