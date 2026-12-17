@@ -11,6 +11,7 @@ tap "chhoumann/wribe"
 tap "openclaw/tap"
 tap "jnsahaj/lumen"
 tap "steipete/tap"
+tap "mobai-app/tap" if OS.mac? && Hardware::CPU.arm?
 
 # ============================================================
 # Command-line Tools
@@ -46,6 +47,7 @@ brew "lazygit"          # Git TUI
 brew "shellcheck"       # Shell script linting
 brew "shfmt"            # Shell script formatter
 brew "xcodegen"         # Xcode project generator
+brew "mobai-app/tap/simslim", trusted: true if OS.mac? && Hardware::CPU.arm? # Slim iOS simulators
 
 # Languages & runtimes
 brew "go"               # Go language
@@ -62,6 +64,7 @@ brew "tmux"             # Terminal multiplexer
 brew "zellij"           # Terminal multiplexer
 brew "starship"         # Shell prompt
 brew "btop"             # System monitor
+brew "witr"             # Why is this running? (process inspector)
 
 # Python tooling
 brew "uv"               # Fast Python package installer
