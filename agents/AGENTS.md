@@ -19,6 +19,9 @@ We try to only add new functionality that is small (that is, simple and few line
 - Every limit (size, count, rate, timeout) needs a first-principles reason, such as a protocol maximum or a measured resource bound, or it goes. "The environment currently allows X" is not a reason.
 - A regression test counts only after it fails on the pre-fix code with the assertion that names the bug. Mutants must compile, and a run must show the expected test count.
 - Report what you measured. Cite the log line, id or live output for any claim about what ran, and label inference and stand-in results as such.
+- **Mechanical merge gates:** Enforce strict typecheck, lint, dead-code/unused-export checks (`knip`, `go vet`, `-race`, etc.), and real-runtime verification; delete dead internal code and compat seams in the same PR (zero backwards-compat for dead internal code).
+- **Signal-triggered structural rethinks:** Rework a subsystem only when real friction signals fire (bug/feedback clustering, major feature-boundary seam collapse, or measured perf/30d-churn drift), backed by real-runtime verification - never blind calendar refactoring of quiet working code.
+- **Deletion budget:** Bias periodic upkeep sweeps toward subtraction - prioritize deleting dead feature flags, retired routes/compat shims, unused helpers/scripts, stale workarounds, and orphaned worktrees.
 
 **Backwards-compatibility**: When changing existing functionality, you might wonder whether we need to ensure backwards-compatibility. As a rule of thumb:
   - If the change is local to the workspace (part of the current workspace diff, i.e., uncommitted or not yet merged into main) then we should NOT provide backwards-compatibility. Operate as if no changes have been made yet (e.g., rewrite migrations as needed).
