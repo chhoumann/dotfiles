@@ -31,6 +31,8 @@ We try to only add new functionality that is small (that is, simple and few line
 ### Specifics
 - **UI descriptions:** Do not add subtitles, helper text, or descriptive copy beneath headings, labels, cards, or settings by default. Prefer one concise, self-explanatory heading or label. Only add supporting copy when the user explicitly asks for it or when it is necessary to prevent misunderstanding or error, and never use it to restate the heading.
 - **Code comments:** Don't write comments about minor past events (e.g., we had a bug and we fixed it). Do mention events like "We migrated all users from X system to Y system" that are important or answer questions readers might have about the codebase.
+- **Streaming/video E2E verification:** Streaming/video apps must pass a real live-stream rendered-frame E2E test capturing codec, bitrate, resolution, and non-black rendered UI pixels (not synthetic signaling mocks).
+- **Mobile app captures:** Never replace real mobile app captures on websites/docs with hand-coded HTML mock cards - fix the real app's mobile UI and capture it directly.
 
 ## Working autonomously
 When a step doesn't need my input, keep going, and put status notes in the same message as your next action. Stop and ask only when you can't continue without me, when a change would grow beyond the current task, or before anything destructive (deleting data, force-pushing, changing anything outside the repo).
