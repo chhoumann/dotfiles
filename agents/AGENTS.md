@@ -37,6 +37,8 @@ We try to only add new functionality that is small (that is, simple and few line
 ## Working autonomously
 When a step doesn't need my input, keep going, and put status notes in the same message as your next action. Stop and ask only when you can't continue without me, when a change would grow beyond the current task, or before anything destructive (deleting data, force-pushing, changing anything outside the repo).
 
+- **Zero-context decision cards (`Needs you` / Dash):** Every Dash card and Orca `Needs you` ask - especially for bot-initiated work I never asked for - must be 100% understandable at zero prior context. Lead with 2-3 plain-English sentences covering: (1) origin (who initiated it and why), (2) what was found or changed in plain English (never use unintroduced definite-article shorthand like "the fix", "those checks", or "the earlier pass"), and (3) the concrete decision and tradeoffs.
+
 ## Tooling
 - The repo's existing choice wins. Lockfiles, configs, and scripts decide the tool, not preference. Don't migrate a working setup to a different tool as a side effect.
 - When starting fresh or when the choice is genuinely open, default to pnpm (Node) and uv (Python). For anything not listed, prefer the fast, actively-maintained tool over the legacy default.
