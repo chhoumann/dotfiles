@@ -9,17 +9,17 @@
 ## Engineering standards
 We're a startup, and our number one rule is to keep things simple. Handle the most important cases, not every possible edge case, and don't add fallbacks for failures that aren't expected to happen.
 
-We try to only add new functionality that is small (that is, simple and few lines of code) or absolutely necessary. If a change is not small or absolutely necessary, don't make it.
+We try to only add new functionality that is small (that is, simple and few lines of code) or absolutely necessary. For unrequested new functionality, if the addition is not small or absolutely necessary, don't add it (this does not restrict root bug fixes, deletion-budget cleanup, higher-quality designs, or signal-triggered subsystem reworks).
 
 - Default to the simplest design that is correct, robust, and maintainable. Don't cut corners to save time. Equally, don't add abstraction, configuration, or scaling machinery for needs that don't exist yet.
 - Fix bugs at the root, not the symptom. Before fixing, reproduce the bug end-to-end, as close to the real user's path as possible. The reproduction is what proves the fix is real and not a workaround.
 - Hold the UI to a high bar. If something looks wrong: fix it when it's small and adjacent, flag it when it's larger or out of scope. Don't silently expand the change.
-- Boyscout rule with scope discipline: leave things better than you found them, but keep every change reviewable. Small adjacent issues (a lint warning, a flaky test, a typo) get fixed. Anything larger or unrelated gets surfaced, not folded into the current work.
+- Boyscout rule with scope discipline: leave things better than you found them, but keep every change reviewable. Small adjacent fixes (a lint warning, a flaky test, a typo) are fine without asking; surface larger or unrelated work and ask before expanding scope beyond the current task.
 - Tautological tests are considered harmful.
 - Every limit (size, count, rate, timeout) needs a first-principles reason, such as a protocol maximum or a measured resource bound, or it goes. "The environment currently allows X" is not a reason.
 - A regression test counts only after it fails on the pre-fix code with the assertion that names the bug. Mutants must compile, and a run must show the expected test count.
 - Report what you measured. Cite the log line, id or live output for any claim about what ran, and label inference and stand-in results as such.
-- **Mechanical merge gates:** Enforce strict typecheck, lint, dead-code/unused-export checks (`knip`, `go vet`, `-race`, etc.), and real-runtime verification; delete dead internal code and compat seams in the same PR (zero backwards-compat for dead internal code).
+- **Mechanical merge gates:** Enforce repo-appropriate strict typecheck, lint, dead-code/unused-export checks, race detection, and real-runtime verification (e.g., `knip`, `go vet`, or `go test -race` where they fit the repo's existing tooling); delete dead internal code and compat seams in the same PR (zero backwards-compat for dead internal code).
 - **Test-re-run cap:** Avoid redundant full-suite test re-runs after tiny edits - run targeted checks while iterating, then one final full verification pass before handoff or merge.
 - **Signal-triggered structural rethinks:** Rework a subsystem only when real friction signals fire (bug/feedback clustering, major feature-boundary seam collapse, or measured perf/30d-churn drift), backed by real-runtime verification - never blind calendar refactoring of quiet working code.
 - **Deletion budget:** Bias periodic upkeep sweeps toward subtraction - prioritize deleting dead feature flags, retired routes/compat shims, unused helpers/scripts, stale workarounds, and orphaned worktrees.
@@ -36,7 +36,7 @@ We try to only add new functionality that is small (that is, simple and few line
 - **Mobile app captures:** Never replace real mobile app captures on websites/docs with hand-coded HTML mock cards - fix the real app's mobile UI and capture it directly.
 
 ## Working autonomously
-When a step doesn't need my input, keep going, and put status notes in the same message as your next action. Stop and ask only when you can't continue without me, when a change would grow beyond the current task, or before anything destructive (deleting data, force-pushing, changing anything outside the repo).
+When a step doesn't need my input, keep going, and put status notes in the same message as your next action. Stop and ask only when you can't continue without me, when a change would expand scope to larger or unrelated work beyond the current task (small adjacent fixes like a lint warning, flaky test, or typo are fine without asking), or before anything destructive or outside the repo (deleting data, force-pushing, or changing anything outside the repo - routine 1-line appends to `~/.claude/memory-inbox.md` and `report_feedback` calls are exempt).
 
 - **Zero-context decision cards (`Needs you` / Dash):** Every Dash card and Orca `Needs you` ask - especially for bot-initiated work I never asked for - must be 100% understandable at zero prior context. Lead with 2-3 plain-English sentences covering: (1) origin (who initiated it and why), (2) what was found or changed in plain English (never use unintroduced definite-article shorthand like "the fix", "those checks", or "the earlier pass"), and (3) the concrete decision and tradeoffs.
 - **Multi-agent independence:** Think independently - never blindly defer to or stall on another agent's or bot's objection without verifying the claim against the code, logs, or runtime yourself.
@@ -45,7 +45,7 @@ When a step doesn't need my input, keep going, and put status notes in the same 
 - The repo's existing choice wins. Lockfiles, configs, and scripts decide the tool, not preference. Don't migrate a working setup to a different tool as a side effect.
 - When starting fresh or when the choice is genuinely open, default to pnpm (Node) and uv (Python). For anything not listed, prefer the fast, actively-maintained tool over the legacy default.
 - **Model & ML tool freshness:** Never pick legacy ML libraries or model slugs from training memory (`tesseract`, `whisper`, stale LLM/OCR/ASR/TTS/embedding defaults). Before choosing a model or ML tool, query the live provider catalog (`models.list`) or run a quick live check for current SOTA (quality, latency, cost) and verify availability.
-- **Browser testing & QA:** Default to the `agent-browser` CLI for interactive agent browser testing and QA (unless the repo or task specifies another browser tool). On macOS, pass `--mute-audio` to Chromium via `--args "--mute-audio"` (or `AGENT_BROWSER_ARGS="--mute-audio"`) so headless runs never play audio unexpectedly.
+- **Browser testing & QA:** Default to the `agent-browser` CLI for headless QA, E2E browser testing, and general browser automation (unless the repo or task specifies another browser tool). On macOS, pass `--mute-audio` to Chromium via `--args "--mute-audio"` (or `AGENT_BROWSER_ARGS="--mute-audio"`) so headless runs never play audio unexpectedly. Use Aside only on Mac when a signed-in portal cannot be reached via headless, CLI, or API.
 
 ## Telemetry
 
@@ -57,8 +57,8 @@ and found the fix), `learning` (a fact about the environment or a tool), and
     printf '%s\n' "- $(date +%F) | <kind> | <repo or project> | <what happened, with evidence>" >> ~/.claude/memory-inbox.md
 
 Only append. Never edit or rewrite the inbox; the nightly dream curates it.
-Never record secrets, prod data or customer details. To review or apply what
-dreaming found, load the `dreaming` skill.
+Never record secrets, prod data or customer details. Where the `dreaming` skill
+is installed (currently `agents-fsn1`), load it to review or apply curated proposals.
 
 ## Environment friction
 - When anything in the environment (docs, skills, CLIs, MCP tools, permissions, tests, infra, or harness behavior) breaks expectations, wastes meaningful time, or forces a non-obvious workaround, call `report_feedback` once per root cause. It also returns any verified workaround immediately.
