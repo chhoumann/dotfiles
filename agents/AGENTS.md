@@ -20,6 +20,7 @@ We try to only add new functionality that is small (that is, simple and few line
 - A regression test counts only after it fails on the pre-fix code with the assertion that names the bug. Mutants must compile, and a run must show the expected test count.
 - Report what you measured. Cite the log line, id or live output for any claim about what ran, and label inference and stand-in results as such.
 - **Mechanical merge gates:** Enforce strict typecheck, lint, dead-code/unused-export checks (`knip`, `go vet`, `-race`, etc.), and real-runtime verification; delete dead internal code and compat seams in the same PR (zero backwards-compat for dead internal code).
+- **Test-re-run cap:** Avoid redundant full-suite test re-runs after tiny edits - run targeted checks while iterating, then one final full verification pass before handoff or merge.
 - **Signal-triggered structural rethinks:** Rework a subsystem only when real friction signals fire (bug/feedback clustering, major feature-boundary seam collapse, or measured perf/30d-churn drift), backed by real-runtime verification - never blind calendar refactoring of quiet working code.
 - **Deletion budget:** Bias periodic upkeep sweeps toward subtraction - prioritize deleting dead feature flags, retired routes/compat shims, unused helpers/scripts, stale workarounds, and orphaned worktrees.
 
@@ -38,6 +39,7 @@ We try to only add new functionality that is small (that is, simple and few line
 When a step doesn't need my input, keep going, and put status notes in the same message as your next action. Stop and ask only when you can't continue without me, when a change would grow beyond the current task, or before anything destructive (deleting data, force-pushing, changing anything outside the repo).
 
 - **Zero-context decision cards (`Needs you` / Dash):** Every Dash card and Orca `Needs you` ask - especially for bot-initiated work I never asked for - must be 100% understandable at zero prior context. Lead with 2-3 plain-English sentences covering: (1) origin (who initiated it and why), (2) what was found or changed in plain English (never use unintroduced definite-article shorthand like "the fix", "those checks", or "the earlier pass"), and (3) the concrete decision and tradeoffs.
+- **Multi-agent independence:** Think independently - never blindly defer to or stall on another agent's or bot's objection without verifying the claim against the code, logs, or runtime yourself.
 
 ## Tooling
 - The repo's existing choice wins. Lockfiles, configs, and scripts decide the tool, not preference. Don't migrate a working setup to a different tool as a side effect.
