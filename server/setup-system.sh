@@ -54,9 +54,15 @@ if grep -q '^CODEX_HOME=' /etc/environment; then
 else
     echo 'CODEX_HOME=/data/home/codex' >> /etc/environment
 fi
+if grep -q '^PLAYWRIGHT_SKIP_BROWSER_GC=' /etc/environment; then
+    sed -i 's|^PLAYWRIGHT_SKIP_BROWSER_GC=.*|PLAYWRIGHT_SKIP_BROWSER_GC=1|' /etc/environment
+else
+    echo 'PLAYWRIGHT_SKIP_BROWSER_GC=1' >> /etc/environment
+fi
 printf '%s\n' 'export TMPDIR=/data/home/tmp' > /etc/profile.d/data-tmp.sh
 printf '%s\n' 'export CODEX_HOME=/data/home/codex' > /etc/profile.d/codex-home.sh
-chmod 644 /etc/profile.d/data-tmp.sh /etc/profile.d/codex-home.sh
+printf '%s\n' 'export PLAYWRIGHT_SKIP_BROWSER_GC=1' > /etc/profile.d/playwright.sh
+chmod 644 /etc/profile.d/data-tmp.sh /etc/profile.d/codex-home.sh /etc/profile.d/playwright.sh
 install -d -o christian -g christian /home/christian/.config/environment.d
 printf '%s\n' 'TMPDIR=/data/home/tmp' > /home/christian/.config/environment.d/99-data-tmp.conf
 printf '%s\n' 'CODEX_HOME=/data/home/codex' > /home/christian/.config/environment.d/99-codex-home.conf

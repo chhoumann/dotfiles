@@ -145,6 +145,38 @@ else
   add_check claude_oauth_processes fail "running processes retain a shell OAuth override" "$oauth_process_count"
 fi
 
+pw_skip_gc="unset"
+if command -v zsh >/dev/null 2>&1; then
+  zsh_bin="$(command -v zsh)"
+  # shellcheck disable=SC2016  # Expand PLAYWRIGHT_SKIP_BROWSER_GC inside the child zsh.
+  pw_probe="$(env -i HOME="$HOME" USER="${USER:-}" LOGNAME="${LOGNAME:-}" SHELL="$zsh_bin" "$zsh_bin" -c 'printf "%s" "${PLAYWRIGHT_SKIP_BROWSER_GC-}"' 2>/dev/null || true)"
+  [[ -n "$pw_probe" ]] && pw_skip_gc="$pw_probe"
+elif [[ -n "${PLAYWRIGHT_SKIP_BROWSER_GC:-}" ]]; then
+  pw_skip_gc="$PLAYWRIGHT_SKIP_BROWSER_GC"
+fi
+if [[ "$(uname -s)" == Linux ]]; then
+  pw_envd="$HOME/.config/environment.d/90-playwright.conf"
+  pw_envd_state="missing"
+  if [[ -r "$pw_envd" ]]; then
+    if grep -qx 'PLAYWRIGHT_SKIP_BROWSER_GC=1' "$pw_envd"; then
+      pw_envd_state="ok"
+    else
+      pw_envd_state="invalid"
+    fi
+  fi
+  if [[ "$pw_skip_gc" == "1" && "$pw_envd_state" == "ok" ]]; then
+    add_check playwright_gc_guard pass "Playwright browser cache GC is disabled for zsh and systemd user units" "zsh=${pw_skip_gc};envd=${pw_envd_state}"
+  else
+    add_check playwright_gc_guard fail "Playwright browser cache GC guard is missing or incomplete" "zsh=${pw_skip_gc};envd=${pw_envd_state}"
+  fi
+else
+  if [[ "$pw_skip_gc" == "1" ]]; then
+    add_check playwright_gc_guard pass "Playwright browser cache GC is disabled for zsh" "zsh=${pw_skip_gc};envd=n/a"
+  else
+    add_check playwright_gc_guard fail "Playwright browser cache GC guard is missing or incomplete" "zsh=${pw_skip_gc};envd=n/a"
+  fi
+fi
+
 if [[ "$(uname -s)" == Linux ]]; then
   xcode_hits=0
   xcode_processes=0

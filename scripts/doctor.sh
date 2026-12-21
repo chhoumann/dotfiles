@@ -82,6 +82,13 @@ else
   fail "npm resolves via Vite+"
 fi
 
+pw_skip_gc="$(env -i HOME="$HOME" USER="${USER:-}" LOGNAME="${LOGNAME:-}" SHELL=/bin/zsh /bin/zsh -c 'printf "%s" "${PLAYWRIGHT_SKIP_BROWSER_GC-}"' 2>/dev/null || true)"
+if [[ "$pw_skip_gc" == "1" ]]; then
+  pass "PLAYWRIGHT_SKIP_BROWSER_GC=1 in non-interactive zsh"
+else
+  fail "PLAYWRIGHT_SKIP_BROWSER_GC=1 in non-interactive zsh"
+fi
+
 check_symlink_into_repo "$HOME/.zshrc" "~/.zshrc"
 check_symlink_into_repo "$HOME/.zprofile" "~/.zprofile"
 check_symlink_into_repo "$HOME/.zshenv" "~/.zshenv"

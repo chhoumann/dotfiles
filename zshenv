@@ -71,3 +71,6 @@ fi
 # Codex and Claude auth files to derive an account-linked ID. Keep it off everywhere.
 export T3CODE_TELEMETRY_ENABLED=false
 export T3CODE_OTEL_SDK_DISABLED=true
+
+# Concurrent worktrees share ms-playwright; prevent installs from GC'ing sibling revisions mid-run (explicit `playwright uninstall` still works).
+export PLAYWRIGHT_SKIP_BROWSER_GC=1
