@@ -154,19 +154,27 @@ if command -v zsh >/dev/null 2>&1; then
 elif [[ -n "${PLAYWRIGHT_SKIP_BROWSER_GC:-}" ]]; then
   pw_skip_gc="$PLAYWRIGHT_SKIP_BROWSER_GC"
 fi
-pw_envd="$HOME/.config/environment.d/90-playwright.conf"
-pw_envd_state="missing"
-if [[ -r "$pw_envd" ]]; then
-  if grep -qx 'PLAYWRIGHT_SKIP_BROWSER_GC=1' "$pw_envd"; then
-    pw_envd_state="ok"
-  else
-    pw_envd_state="invalid"
+if [[ "$(uname -s)" == Linux ]]; then
+  pw_envd="$HOME/.config/environment.d/90-playwright.conf"
+  pw_envd_state="missing"
+  if [[ -r "$pw_envd" ]]; then
+    if grep -qx 'PLAYWRIGHT_SKIP_BROWSER_GC=1' "$pw_envd"; then
+      pw_envd_state="ok"
+    else
+      pw_envd_state="invalid"
+    fi
   fi
-fi
-if [[ "$pw_skip_gc" == "1" && "$pw_envd_state" == "ok" ]]; then
-  add_check playwright_gc_guard pass "Playwright browser cache GC is disabled for zsh and systemd user units" "zsh=${pw_skip_gc};envd=${pw_envd_state}"
+  if [[ "$pw_skip_gc" == "1" && "$pw_envd_state" == "ok" ]]; then
+    add_check playwright_gc_guard pass "Playwright browser cache GC is disabled for zsh and systemd user units" "zsh=${pw_skip_gc};envd=${pw_envd_state}"
+  else
+    add_check playwright_gc_guard fail "Playwright browser cache GC guard is missing or incomplete" "zsh=${pw_skip_gc};envd=${pw_envd_state}"
+  fi
 else
-  add_check playwright_gc_guard fail "Playwright browser cache GC guard is missing or incomplete" "zsh=${pw_skip_gc};envd=${pw_envd_state}"
+  if [[ "$pw_skip_gc" == "1" ]]; then
+    add_check playwright_gc_guard pass "Playwright browser cache GC is disabled for zsh" "zsh=${pw_skip_gc};envd=n/a"
+  else
+    add_check playwright_gc_guard fail "Playwright browser cache GC guard is missing or incomplete" "zsh=${pw_skip_gc};envd=n/a"
+  fi
 fi
 
 if [[ "$(uname -s)" == Linux ]]; then
