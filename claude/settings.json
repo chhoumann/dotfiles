@@ -17,7 +17,7 @@
     ],
     "defaultMode": "auto"
   },
-  "model": "claude-fable-5",
+  "model": "claude-opus-5-6",
   "enabledPlugins": {
     "frontend-design@claude-code-plugins": true,
     "swift-lsp@claude-plugins-official": true,
