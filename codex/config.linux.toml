@@ -3,7 +3,7 @@
 # the rest of the live file, so it must not be symlinked into the repo.
 #
 # Deliberately excluded from the Mac config: `notify` (macOS app), the
-# node_repl / RepoPromptCE / ChromeDevTools MCP servers (Mac-only paths),
+# node_repl MCP server (Mac-only path),
 # and the uidotsh MCP server (carries a bearer token; secrets stay off
 # these boxes).
 
