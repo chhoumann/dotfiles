@@ -23,6 +23,8 @@ We try to only add new functionality that is small (that is, simple and few line
 - **Test-re-run cap:** Avoid redundant full-suite test re-runs after tiny edits - run targeted checks while iterating, then one final full verification pass before handoff or merge.
 - **Signal-triggered structural rethinks:** Rework a subsystem only when real friction signals fire (bug/feedback clustering, major feature-boundary seam collapse, or measured perf/30d-churn drift), backed by real-runtime verification - never blind calendar refactoring of quiet working code.
 - **Deletion budget:** Bias periodic upkeep sweeps toward subtraction - prioritize deleting dead feature flags, retired routes/compat shims, unused helpers/scripts, stale workarounds, and orphaned worktrees.
+- **Relentless DRY:** Actively eliminate duplicated business logic, state machines, and helpers at the source rather than layering copy-pasted variants.
+- **Selective fix forward:** On internal tools, prototypes, and experiments, fix small bugs forward instead of burning hours reverting and rebuilding; keep strict pre-merge durability/migration gates on daily drivers (e.g., DashCapture durable outbox, prod D1 migrations, infra).
 
 **Backwards-compatibility**: When changing existing functionality, you might wonder whether we need to ensure backwards-compatibility. As a rule of thumb:
   - If the change is local to the workspace (part of the current workspace diff, i.e., uncommitted or not yet merged into main) then we should NOT provide backwards-compatibility. Operate as if no changes have been made yet (e.g., rewrite migrations as needed).
@@ -40,6 +42,12 @@ When a step doesn't need my input, keep going, and put status notes in the same 
 
 - **Zero-context decision cards (`Needs you` / Dash):** Every Dash card and Orca `Needs you` ask - especially for bot-initiated work I never asked for - must be 100% understandable at zero prior context. Lead with 2-3 plain-English sentences covering: (1) origin (who initiated it and why), (2) what was found or changed in plain English (never use unintroduced definite-article shorthand like "the fix", "those checks", or "the earlier pass"), and (3) the concrete decision and tradeoffs.
 - **Multi-agent independence:** Think independently - never blindly defer to or stall on another agent's or bot's objection without verifying the claim against the code, logs, or runtime yourself.
+
+### Fleet operations
+- **Flat Leads + Workers (max 10 workers/lead):** Stay 2 layers flat; Leads stay active and hands-on, running:
+  - **Hourly bottleneck check:** Identify what slowed the team down most and fix it.
+  - **2-hour meta check:** Check whether the team is on the right work, should scale up/down or shift, or missed anything big.
+- **Leads-only Dash Inbox:** Only Leads (and visual-preview workers) surface cards to Christian's Dash Inbox; zero sub-worker status noise.
 
 ## Tooling
 - The repo's existing choice wins. Lockfiles, configs, and scripts decide the tool, not preference. Don't migrate a working setup to a different tool as a side effect.
