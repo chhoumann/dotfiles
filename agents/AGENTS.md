@@ -37,6 +37,12 @@ We try to only add new functionality that is small (that is, simple and few line
 - **Streaming/video E2E verification:** Streaming/video apps must pass a real live-stream rendered-frame E2E test capturing codec, bitrate, resolution, and non-black rendered UI pixels (not synthetic signaling mocks).
 - **Mobile app captures:** Never replace real mobile app captures on websites/docs with hand-coded HTML mock cards - fix the real app's mobile UI and capture it directly.
 
+### Factory Engineering Rules
+- **System Fit Over Legacy Anchors (No Fake Time Estimates):** Judge architecture by how cleanly it fits the whole system - never distort a new design around an obsolete script, host, or disk wall, and never rely on agent time estimates to avoid clean replacement. Every architecture loop must explicitly state what legacy components become redundant.
+- **Shared-Spine Isolation:** Always-on network, proxy, and auth spines (`ts-proxy`, ingress, secret brokers, API proxies) must never co-locate on saturated dev/batch compute hosts.
+- **Zero Architectural Smells AND Zero Over-Engineering:** Treat duplicate collectors/stores and duct-tape seams as P1 smells to consolidate, while holding an equally strict bar against premature abstraction, extra layers, or speculative machinery.
+- **Telemetry Must Be Consumed:** Collect rich logs, PostHog events, and metrics so every system is fully diagnosable, and pair every stream with an active reader that turns live signals into fixes.
+
 ## Working autonomously
 When a step doesn't need my input, keep going, and put status notes in the same message as your next action. Stop and ask only when you can't continue without me, when a change would expand scope to larger or unrelated work beyond the current task (small adjacent fixes like a lint warning, flaky test, or typo are fine without asking), or before anything destructive or outside the repo (deleting data, force-pushing, or changing anything outside the repo - routine 1-line appends to `~/.claude/memory-inbox.md` and `report_feedback` calls are exempt).
 
