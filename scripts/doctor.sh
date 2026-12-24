@@ -107,6 +107,12 @@ else
   fail "managed instruction files contain conflict markers or unmerged entries"
 fi
 
+if "$DOTFILES_DIR/scripts/check-listing-aliases.sh"; then
+  pass "ls aliases work without a terminal"
+else
+  fail "ls aliases work without a terminal"
+fi
+
 if [[ -e "$HOME/.zprofile.local" ]]; then
   if [[ -r "$HOME/.zprofile.local" ]]; then
     pass "~/.zprofile.local present"
