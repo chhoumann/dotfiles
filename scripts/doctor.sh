@@ -107,6 +107,12 @@ else
   fail "managed instruction files contain conflict markers or unmerged entries"
 fi
 
+if "$DOTFILES_DIR/scripts/check-listing-aliases.sh"; then
+  pass "ls works in agent shells"
+else
+  fail "ls works in agent shells"
+fi
+
 if [[ -e "$HOME/.zprofile.local" ]]; then
   if [[ -r "$HOME/.zprofile.local" ]]; then
     pass "~/.zprofile.local present"
