@@ -20,3 +20,9 @@
       create: true
       relink: true
       force: true
+
+- shell:
+    - command: ./scripts/setup-codex-proxy.sh
+      description: Repair the Codex proxy provider where it is enabled
+      stdout: true
+      stderr: true

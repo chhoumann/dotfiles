@@ -135,6 +135,22 @@ bash ~/Developer/dotfiles/macos/enable-touchid-sudo.sh
 ~/Developer/dotfiles/scripts/setup-atuin-mcp.sh
 ```
 
+### Codex through a proxy
+
+`scripts/setup-codex-proxy.sh` points the default `~/.codex` profile at a CLIProxyAPI endpoint over the Responses API and WebSockets, with model discovery. Codex owns that file, so the script edits only its own keys and keeps a backup.
+
+1. Save the host's own proxy key in `~/.config/cliproxy/key` (directory mode 0700, file mode 0600). Codex reads it through the provider's `auth` command. Never export it from a shell profile, because every agent shell would inherit it.
+2. Preview, then apply:
+
+   ```bash
+   ./scripts/setup-codex-proxy.sh --base-url https://<proxy-host>/v1 --dry-run
+   ./scripts/setup-codex-proxy.sh --base-url https://<proxy-host>/v1
+   ```
+
+`./install mac` runs the script without `--base-url`, which only repairs a profile that already selects the proxy.
+
+Existing chats keep the provider they started with, and Codex refuses to change it on resume. After the switch, `codex resume --last` skips them, so resume an older chat by its ID. The native login in `~/.codex/auth.json` is not touched. Use it for one run with `codex -c model_provider=openai`, or go back to it by deleting the `model_provider` line.
+
 Bootstrap flags:
 
 ```bash
