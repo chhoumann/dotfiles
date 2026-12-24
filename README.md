@@ -147,9 +147,13 @@ bash ~/Developer/dotfiles/macos/enable-touchid-sudo.sh
    ./scripts/setup-codex-proxy.sh --base-url https://<proxy-host>/v1
    ```
 
-`./install mac` runs the script without `--base-url`, which only repairs a profile that already selects the proxy.
+`./install mac` runs the script without `--base-url`, which only repairs a profile that already selects the proxy. It leaves every other profile and its login alone.
 
-Existing chats keep the provider they started with, and Codex refuses to change it on resume. After the switch, `codex resume --last` skips them, so resume an older chat by its ID. The native login in `~/.codex/auth.json` is not touched. Use it for one run with `codex -c model_provider=openai`, or go back to it by deleting the `model_provider` line.
+Existing chats keep the provider they started with, and Codex refuses to change it on resume. After the switch, `codex resume --last` skips them, so resume an older chat by its ID.
+
+A chat that started on the `openai` provider would keep calling OpenAI directly with a leftover native login. To prevent that, every run on a proxy profile also moves `auth.json` out of the Codex home, so those chats fail fast. The script never deletes or prints it. The archive is `${XDG_STATE_HOME:-~/.local/state}/codex-proxy/archived-auth/` (directory mode 0700, files mode 0600). If `auth.json` is a symlink, only the link moves. If `config.toml` is a symlink, an `auth.json` beside its target moves too, and an `auth.json` link to that file is removed instead of archived.
+
+To go back to the native login, delete the `model_provider` line, then run `codex login` or move the archived file back to `~/.codex/auth.json`. While the profile selects the proxy, the next run archives the login again.
 
 Bootstrap flags:
 
