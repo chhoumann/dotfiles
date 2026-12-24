@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Usage: check-listing-aliases.sh [zshrc]
-# Agents copy the aliases from zshrc into shells whose stdin is an open pipe or
-# /dev/null. Fails if ls or one of its aliases hangs or prints nothing there.
+# Loads zshrc as each coding agent does. Fails if ls or one of its aliases hangs or
+# prints nothing when stdin is an open pipe or /dev/null, as it often is there.
 
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+zshrc="${1:-$REPO_ROOT/zshrc}"
 tmp="$(mktemp -d)"
 group=""
 
@@ -31,46 +32,55 @@ wait_for() {
 mkdir "$tmp/failures"
 mkfifo "$tmp/pipe"
 
-# Job control gives zsh its own process group, so cleanup can kill everything
-# the config and the listings start.
+agents=(CLAUDECODE CODEX_MANAGED_BY_NPM)
+
+check_agent_shell() {
+  # shellcheck disable=SC2016
+  env -u CLAUDECODE -u CODEX_MANAGED_BY_NPM "$1=1" zsh -fc '
+    tmp=$2 agent=$4
+    source "$1" >/dev/null 2>&1
+    cd "$3/scripts" || exit 1
+    exec {pipe}<>"$tmp/pipe" # holding the write end keeps the pipe open
+
+    check() {
+      local failure="$tmp/failures/$agent $1 ${2:t}"
+      print "FAIL $1 hangs when stdin is $2 ($agent)" >"$failure"
+      {
+        if [[ "$(eval "$1" 2>/dev/null)" == *doctor.sh* ]]; then
+          command rm "$failure"
+        else
+          print "FAIL $1 does not list the folder when stdin is $2 ($agent)" >"$failure"
+        fi
+      } &
+    }
+
+    for listing in ls "ls -la" l ll lt llt lr; do
+      whence "${listing%% *}" >/dev/null || continue
+      check $listing "an open pipe" <&$pipe
+      check $listing /dev/null </dev/null
+    done
+    : >"$tmp/$agent.started"
+    wait
+  ' zsh "$zshrc" "$tmp" "$REPO_ROOT" "$1"
+}
+
+# Job control gives the agent shells their own process group, so cleanup can kill
+# everything the config and the listings start.
 set -m
-# shellcheck disable=SC2016
-zsh -fc '
-  tmp=$2
-  source "$1" >/dev/null 2>&1
-  unfunction -m "_*" # agent snapshots drop these
-  cd "$3/scripts" || exit 1
-  exec {pipe}<>"$tmp/pipe" # holding the write end keeps the pipe open
-
-  check() {
-    local failure="$tmp/failures/$1 ${2:t}"
-    print "FAIL $1 hangs when stdin is $2" >"$failure"
-    {
-      if [[ "$(eval "$1" 2>/dev/null)" == *doctor.sh* ]]; then
-        command rm "$failure"
-      else
-        print "FAIL $1 does not list the folder when stdin is $2" >"$failure"
-      fi
-    } &
-  }
-
-  listings=(ls "ls -la" l ll lr)
-  (( $+commands[eza] )) && listings+=(lt llt) # zshrc defines these only with eza
-  for listing in $listings; do
-    check $listing "an open pipe" <&$pipe
-    check $listing /dev/null </dev/null
-  done
-  : >"$tmp/started"
+{
+  for agent in "${agents[@]}"; do check_agent_shell "$agent" & done
   wait
   : >"$tmp/finished"
-' zsh "${1:-$REPO_ROOT/zshrc}" "$tmp" "$REPO_ROOT" </dev/null >/dev/null 2>&1 &
+} </dev/null >/dev/null 2>&1 &
 group=$!
 set +m
 
-if ! wait_for "$tmp/started" 10; then
-  echo "FAIL zshrc does not load within 10 s" >&2
-  exit 1
-fi
+for agent in "${agents[@]}"; do
+  if ! wait_for "$tmp/$agent.started" 10; then
+    echo "FAIL zshrc does not load within 10 s ($agent)" >&2
+    exit 1
+  fi
+done
 wait_for "$tmp/finished" 3 || true
 
 if [[ -n "$(ls "$tmp/failures")" ]]; then

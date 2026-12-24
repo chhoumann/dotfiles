@@ -194,6 +194,13 @@ setopt hist_save_no_dups
 setopt hist_ignore_dups
 setopt hist_find_no_dups
 
+# Coding agents (Claude Code, Codex) run commands through a snapshot of this shell.
+# They get no eza aliases: without a path, eza reads names from stdin unless stdin is a
+# terminal, so a plain `ls` would hang on an open pipe or print nothing.
+if [[ -n "${CLAUDECODE-}" || -n "${CODEX_MANAGED_BY_NPM-}" ]]; then
+  _agent_shell=1
+fi
+
 # -- Completion styling --
 zstyle ':completion:*' matcher-list 'm:{a-z}={A-Za-z}'
 zstyle ':completion:*' list-colors "${(s.:.)LS_COLORS}"
@@ -212,19 +219,13 @@ fi
 alias lg=lazygit
 [[ -x "$HOME/.fly/bin/flyctl" ]] && alias fly="$HOME/.fly/bin/flyctl"
 
-if command -v eza >/dev/null 2>&1; then
-    # Without a path, eza reads names from stdin unless stdin is a terminal: a bare
-    # `ls` in an agent shell would hang on an open pipe or print nothing. Hand it
-    # "." there; eza ignores stdin when given a path. Agent shell snapshots drop
-    # functions named with a leading underscore, so this name must not have one.
-    ezals() { eza "$@" < <(echo .); }
-    compdef ezals=eza
-    alias ls='ezals --icons --git --group-directories-first'
-    alias l='ezals -al --icons --git --group-directories-first'
-    alias ll='ezals -al --icons --git --group-directories-first --header'
-    alias lt='ezals --tree --icons --git --git-ignore --level=2'
-    alias llt='ezals --tree --icons --git --git-ignore --level=4'
-    alias lr='ezals -al --icons --git --group-directories-first --sort=modified'
+if [[ -z "${_agent_shell-}" ]] && command -v eza >/dev/null 2>&1; then
+    alias ls='eza --icons --git --group-directories-first'
+    alias l='eza -al --icons --git --group-directories-first'
+    alias ll='eza -al --icons --git --group-directories-first --header'
+    alias lt='eza --tree --icons --git --git-ignore --level=2'
+    alias llt='eza --tree --icons --git --git-ignore --level=4'
+    alias lr='eza -al --icons --git --group-directories-first --sort=modified'
 else
     alias l='ls -alh'
     alias ll='ls -alh'

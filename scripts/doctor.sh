@@ -108,9 +108,9 @@ else
 fi
 
 if "$DOTFILES_DIR/scripts/check-listing-aliases.sh"; then
-  pass "ls aliases work without a terminal"
+  pass "ls works in agent shells"
 else
-  fail "ls aliases work without a terminal"
+  fail "ls works in agent shells"
 fi
 
 if [[ -e "$HOME/.zprofile.local" ]]; then
