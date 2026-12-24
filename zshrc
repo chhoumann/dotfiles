@@ -197,7 +197,7 @@ setopt hist_find_no_dups
 # Coding agents (Claude Code, Codex) run commands through a snapshot of this shell.
 # They get no eza aliases: without a path, eza reads names from stdin unless stdin is a
 # terminal, so a plain `ls` would hang on an open pipe or print nothing.
-if [[ -n "${CLAUDECODE-}" || -n "${CODEX_MANAGED_BY_NPM-}" ]]; then
+if [[ -n "${CLAUDECODE-}" || -n "${CODEX_MANAGED_BY_NPM-}" || -n "${CODEX_MANAGED_BY_BUN-}" ]]; then
   _agent_shell=1
 fi
 

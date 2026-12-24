@@ -32,11 +32,11 @@ wait_for() {
 mkdir "$tmp/failures"
 mkfifo "$tmp/pipe"
 
-agents=(CLAUDECODE CODEX_MANAGED_BY_NPM)
+agents=(CLAUDECODE CODEX_MANAGED_BY_NPM CODEX_MANAGED_BY_BUN)
 
 check_agent_shell() {
   # shellcheck disable=SC2016
-  env -u CLAUDECODE -u CODEX_MANAGED_BY_NPM "$1=1" zsh -fc '
+  env "${agents[@]/#/-u}" "$1=1" zsh -fc '
     tmp=$2 agent=$4
     source "$1" >/dev/null 2>&1
     cd "$3/scripts" || exit 1
