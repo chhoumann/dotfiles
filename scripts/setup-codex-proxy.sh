@@ -31,7 +31,8 @@ Edits $CODEX_HOME/config.toml, or ~/.codex/config.toml when CODEX_HOME is unset:
 Then, on a cliproxy profile only, moves a leftover auth.json out of the Codex home
 so that older openai threads cannot bypass the proxy. It goes to
 ${XDG_STATE_HOME:-~/.local/state}/codex-proxy/archived-auth/ and is never deleted
-or printed. A symlinked auth.json is archived as a link; its target is not touched.
+or printed. A symlinked auth.json is archived as a link and its target is not
+touched, unless the target is itself archived; then the extra link is just removed.
 EOF
 }
 
@@ -177,6 +178,16 @@ def fingerprint(info: os.stat_result) -> tuple:
     return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns
 
 
+def is_extra_link(source: Path) -> bool:
+    """Whether source links to another leftover, so archiving both would leave a dangling link."""
+    if not source.is_symlink():
+        return False
+    target = source.parent / os.readlink(source)
+    next_hop = os.path.join(os.path.realpath(target.parent), target.name)
+    others = [str(path) for path in leftover_auth if path != source]
+    return next_hop in others or os.path.realpath(target) in others
+
+
 def archive(source: Path) -> Path:
     """Copy to the archive, then unlink. This also works across filesystems."""
     name = f"auth.json.{time.strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(4)}"
@@ -198,10 +209,16 @@ def archive(source: Path) -> Path:
         except BaseException:
             staged.unlink(missing_ok=True)
             raise
-    fsync_dir(archive_dir)
-    if fingerprint(source.lstat()) != seen:  # Codex rewrites this file on a token refresh.
-        die(f"{source} changed while it was archived; run this again")
-    source.unlink()
+    try:
+        fsync_dir(archive_dir)
+        if fingerprint(source.lstat()) != seen:  # Codex rewrites this file on a token refresh.
+            die(f"{source} changed while it was archived; run this again")
+        source.unlink()
+    except BaseException:
+        # Retries must not pile up copies, but never remove the only one.
+        if os.path.lexists(source):
+            target.unlink()
+        raise
     fsync_dir(source.parent)
     return target
 
@@ -209,15 +226,22 @@ def archive(source: Path) -> Path:
 def archive_leftover_auth() -> None:
     if leftover_auth and not dry_run:
         prepare_archive_dir()
-    for source in leftover_auth:
+    # Extra links go first: a retry could not tell that a dangling one was extra.
+    extra_links = [path for path in leftover_auth if is_extra_link(path)]
+    for source in extra_links + [path for path in leftover_auth if path not in extra_links]:
+        extra = source in extra_links
         if dry_run:
-            print(f"codex proxy: would archive {source} in {archive_dir}")
+            action = "remove extra link" if extra else "archive"
+            print(f"codex proxy: would {action} {source}" + ("" if extra else f" in {archive_dir}"))
             continue
         try:
-            target = archive(source)
+            if extra:
+                source.unlink()
+                print(f"codex proxy: removed extra link {source}")
+            else:
+                print(f"codex proxy: archived {source} to {archive(source)}")
         except OSError as error:
             die(f"could not archive {source}: {error.strerror}; run this again")
-        print(f"codex proxy: archived {source} to {target}")
 
 
 leftover_auth = find_leftover_auth()

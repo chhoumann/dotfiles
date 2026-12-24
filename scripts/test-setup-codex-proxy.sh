@@ -3,12 +3,14 @@
 set -euo pipefail
 
 script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/setup-codex-proxy.sh"
-root="$(mktemp -d "${TMPDIR:-/tmp}/codex-proxy-test.XXXXXX")"
+# The script prints resolved paths, and TMPDIR is behind a symlink on macOS.
+root="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/codex-proxy-test.XXXXXX")" && pwd -P)"
 url="https://proxy.example.test/v1"
 fake_key="not-a-real-key"
 fake_login='{"native":"login"}'
 failures=0
 unset CODEX_HOME XDG_STATE_HOME
+umask 022 # A strict caller umask would hide a wrong file mode.
 
 check() {
   local label="$1"
@@ -37,7 +39,7 @@ refuses() { ! run "$@"; }
 unchanged() { cmp "$home/before.toml" "$home/.codex/config.toml"; }
 backups() { find "$home/.codex" -name 'config.toml.bak-*' | wc -l | tr -d ' '; }
 
-archive_dir() { printf '%s\n' "$home/.local/state/codex-proxy/archived-auth"; }
+archive_dir() { printf '%s\n' "${XDG_STATE_HOME:-$home/.local/state}/codex-proxy/archived-auth"; }
 archived() { find "$(archive_dir)" -mindepth 1 "$@" 2>/dev/null | wc -l | tr -d ' '; }
 login_untouched() { grep -qxF "$fake_login" "$home/.codex/auth.json" && test "$(archived)" = 0; }
 no_login() { ! test -e "$home/.codex/auth.json" && ! test -L "$home/.codex/auth.json"; }
@@ -182,6 +184,65 @@ check "archived link still resolves" test "$(find "$(archive_dir)" -type l)" -ef
 ln -s missing.json "$home/.codex/auth.json"
 check "dangling login link is accepted" run
 check "dangling login link is archived" no_login
+
+# auth.json links to the login beside the real profile, so there is only one login.
+new_home extralink <<'EOF'
+model = "gpt-6.3-astra"
+EOF
+mkdir "$home/shared"
+mv "$home/.codex/config.toml" "$home/.codex/auth.json" "$home/shared/"
+ln -s ../shared/config.toml "$home/.codex/config.toml"
+ln -s ../shared/auth.json "$home/.codex/auth.json"
+check "extra link dry run succeeds" run --base-url "$url" --dry-run
+check "extra link dry run reports the link" grep -qF "would remove extra link $home/.codex/auth.json" "$home/out"
+check "extra link dry run reports the login" grep -qF "would archive $home/shared/auth.json in" "$home/out"
+check "extra link dry run keeps both" test "$home/.codex/auth.json" -ef "$home/shared/auth.json"
+check "extra link is accepted" run --base-url "$url"
+check "the login behind an extra link is archived once" login_archived
+check "the login behind an extra link is moved" test ! -e "$home/shared/auth.json"
+
+new_home directory <<'EOF'
+model = "gpt-6.3-astra"
+EOF
+mkdir "$home/auth-dir"
+mv "$home/.codex/auth.json" "$home/auth-dir/keep"
+mv "$home/auth-dir" "$home/.codex/auth.json"
+check "refuses an auth.json directory" refuses --base-url "$url"
+check "refused directory says why" grep -q 'is not a regular file or a symlink' "$home/out"
+check "refused directory is kept" grep -qxF "$fake_login" "$home/.codex/auth.json/keep"
+check "refused directory keeps the profile" unchanged
+
+# The real profile is writable, but auth.json cannot be removed from the Codex home.
+new_home stuck <<'EOF'
+model = "gpt-6.3-astra"
+EOF
+mv "$home/.codex/config.toml" "$home/real.toml"
+ln -s "$home/real.toml" "$home/.codex/config.toml"
+chmod 500 "$home/.codex"
+check "fails when the login cannot be removed" refuses --base-url "$url"
+check "failed removal says why" grep -qF "could not archive $home/.codex/auth.json: Permission denied" "$home/out"
+check "failed removal comes after the profile update" only_managed_keys_changed
+check "failed removal keeps the login and no copy" login_untouched
+check "failed retry" refuses
+check "failed retry keeps the login and no copy" login_untouched
+chmod 700 "$home/.codex"
+check "retry succeeds once the login can be removed" run
+check "retry archives the login once" login_archived
+
+shm=""
+if [[ -d /dev/shm && -w /dev/shm && "$(stat -c %d /dev/shm)" != "$(stat -c %d "$root")" ]]; then
+  shm="$(mktemp -d /dev/shm/codex-proxy-test.XXXXXX)"
+  trap 'rm -r -- "$shm"' EXIT
+  new_home crossfs <<'EOF'
+model = "gpt-6.3-astra"
+EOF
+  export XDG_STATE_HOME="$shm"
+  check "archives to another filesystem" run --base-url "$url"
+  check "login on another filesystem is private and complete" login_archived
+  unset XDG_STATE_HOME
+else
+  echo "SKIP archives to another filesystem (no separate /dev/shm)"
+fi
 
 new_home refuse <<'EOF'
 model = "gpt-6.3-astra"
