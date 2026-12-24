@@ -6,8 +6,9 @@ script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/setup-codex-proxy.sh"
 root="$(mktemp -d "${TMPDIR:-/tmp}/codex-proxy-test.XXXXXX")"
 url="https://proxy.example.test/v1"
 fake_key="not-a-real-key"
+fake_login='{"native":"login"}'
 failures=0
-unset CODEX_HOME
+unset CODEX_HOME XDG_STATE_HOME
 
 check() {
   local label="$1"
@@ -25,7 +26,7 @@ new_home() {
   mkdir -p "$home/.codex" "$home/.config/cliproxy"
   printf '%s\n' "$fake_key" >"$home/.config/cliproxy/key"
   chmod 600 "$home/.config/cliproxy/key"
-  printf '{"native":"login"}\n' >"$home/.codex/auth.json"
+  printf '%s\n' "$fake_login" >"$home/.codex/auth.json"
   cat >"$home/.codex/config.toml"
   chmod 600 "$home/.codex/config.toml"
   cp "$home/.codex/config.toml" "$home/before.toml"
@@ -35,6 +36,19 @@ run() { HOME="$home" "$script" "$@" >"$home/out" 2>&1; }
 refuses() { ! run "$@"; }
 unchanged() { cmp "$home/before.toml" "$home/.codex/config.toml"; }
 backups() { find "$home/.codex" -name 'config.toml.bak-*' | wc -l | tr -d ' '; }
+
+archive_dir() { printf '%s\n' "$home/.local/state/codex-proxy/archived-auth"; }
+archived() { find "$(archive_dir)" -mindepth 1 "$@" 2>/dev/null | wc -l | tr -d ' '; }
+login_untouched() { grep -qxF "$fake_login" "$home/.codex/auth.json" && test "$(archived)" = 0; }
+no_login() { ! test -e "$home/.codex/auth.json" && ! test -L "$home/.codex/auth.json"; }
+# Exactly one private file with the login, in a private directory, and nothing else.
+login_archived() {
+  no_login && test "$(archived)" = 1 &&
+    test "$(archived -type f -name 'auth.json.*' -perm 600)" = 1 &&
+    test -n "$(find "$(archive_dir)" -prune -perm 700)" &&
+    grep -rqxF "$fake_login" "$(archive_dir)"
+}
+silent_about_login() { ! grep -q native "$home/out"; }
 
 # Check the result with whichever Python the script itself would accept.
 py=python3
@@ -85,12 +99,17 @@ trust_level = "trusted"
 EOF
 check "install mode leaves a native profile alone" run
 check "native profile is byte-identical" unchanged
+check "skipped profile keeps its native login" login_untouched
 check "dry run succeeds" run --base-url "$url" --dry-run
 check "dry run writes nothing" unchanged
+check "dry run reports the pending archive" grep -qF "would archive $home/.codex/auth.json in $(archive_dir)" "$home/out"
+check "dry run keeps the native login" login_untouched
+check "dry run creates no archive directory" test ! -e "$(archive_dir)"
 check "enable succeeds" run --base-url "$url"
 check "only managed keys change" only_managed_keys_changed
 check "comments survive" grep -qx '# keep this comment' "$home/.codex/config.toml"
-check "native login survives" grep -qx '{"native":"login"}' "$home/.codex/auth.json"
+check "native login is archived" login_archived
+check "native login is not in the output" silent_about_login
 check "key is not in the profile" bash -c "! grep -q '$fake_key' '$home/.codex/config.toml'"
 check "key is not in the output" bash -c "! grep -q '$fake_key' '$home/out'"
 check "one backup" test "$(backups)" = 1
@@ -99,6 +118,20 @@ check "second run succeeds" run --base-url "$url"
 check "install mode succeeds" run
 check "repeat runs change nothing" unchanged
 check "repeat runs add no backup" test "$(backups)" = 1
+check "repeat runs keep the archive" login_archived
+
+# The profile is now up to date, so only the leftover login needs work.
+printf '%s\n' "$fake_login" >"$home/.codex/auth.json"
+check "up-to-date dry run succeeds" run --dry-run
+check "up-to-date dry run reports the pending archive" grep -qF "would archive $home/.codex/auth.json" "$home/out"
+check "up-to-date dry run keeps the login" test -f "$home/.codex/auth.json"
+check "up-to-date dry run adds no archive" test "$(archived)" = 1
+chmod 755 "$(archive_dir)"
+check "up-to-date repair succeeds" run
+check "up-to-date repair changes no config" unchanged
+check "up-to-date repair removes the login" no_login
+check "each archive is a separate private file" test "$(archived -type f -perm 600)" = 2
+check "a loose archive directory is tightened" test -n "$(find "$(archive_dir)" -prune -perm 700)"
 
 new_home inline <<'EOF'
 model_provider = "cliproxy"
@@ -113,15 +146,42 @@ base_url = "https://other.example.test/v1"
 EOF
 check "install mode repairs an inline credential" run
 check "repair keeps other providers" only_managed_keys_changed
+check "repair archives the native login" login_archived
 
 new_home symlink <<'EOF'
 model = "gpt-6.3-astra"
 EOF
 mv "$home/.codex/config.toml" "$home/real.toml"
 ln -s "$home/real.toml" "$home/.codex/config.toml"
+printf '%s\n' "$fake_login" >"$home/auth.json"
 check "symlinked profile is edited" run --base-url "$url"
 check "symlink survives" test -L "$home/.codex/config.toml"
 check "symlinked profile is correct" only_managed_keys_changed
+check "login in the Codex home is archived" no_login
+check "login beside the real profile is archived" test ! -e "$home/auth.json"
+check "both logins are kept" test "$(archived -type f -perm 600)" = 2
+
+new_home linkedhome <<'EOF'
+model = "gpt-6.3-astra"
+EOF
+mv "$home/.codex" "$home/real-codex"
+ln -s real-codex "$home/.codex"
+check "symlinked Codex home is edited" run --base-url "$url"
+check "symlinked Codex home archives one login" login_archived
+
+new_home linkedauth <<'EOF'
+model = "gpt-6.3-astra"
+EOF
+mv "$home/.codex/auth.json" "$home/shared.json"
+ln -s ../shared.json "$home/.codex/auth.json"
+check "symlinked login is accepted" run --base-url "$url"
+check "symlinked login leaves the Codex home" no_login
+check "symlinked login keeps its target" grep -qxF "$fake_login" "$home/shared.json"
+check "symlinked login is archived as a link" test "$(archived -type l)" = 1
+check "archived link still resolves" test "$(find "$(archive_dir)" -type l)" -ef "$home/shared.json"
+ln -s missing.json "$home/.codex/auth.json"
+check "dangling login link is accepted" run
+check "dangling login link is archived" no_login
 
 new_home refuse <<'EOF'
 model = "gpt-6.3-astra"
@@ -137,12 +197,33 @@ chmod 600 "$home/.config/cliproxy/key"
 check "refuses an empty key" refuses --base-url "$url"
 check "refuses a missing key" refuses --base-url "$url" --key-file "$home/missing"
 check "refusals write nothing" unchanged
+check "refusals keep the native login" login_untouched
+
+new_home unwritable <<'EOF'
+model = "gpt-6.3-astra"
+EOF
+chmod 500 "$home/.codex"
+check "fails when the profile cannot be written" refuses --base-url "$url"
+chmod 700 "$home/.codex"
+check "failed write keeps the profile" unchanged
+check "failed write keeps the native login" login_untouched
+export XDG_STATE_HOME="$home/.codex/state"
+check "refuses an archive inside the Codex home" refuses --base-url "$url"
+export XDG_STATE_HOME=/run/agenix
+check "refuses an archive inside /run" refuses --base-url "$url"
+check "refused archive says why" grep -q 'cannot archive auth.json in' "$home/out"
+export XDG_STATE_HOME="$home/before.toml"
+check "refuses an archive it cannot create" refuses --base-url "$url"
+unset XDG_STATE_HOME
+check "archive refusals keep the profile" unchanged
+check "archive refusals keep the native login" login_untouched
 
 new_home invalid <<'EOF'
 token = "placeholder
 EOF
 check "refuses invalid TOML" refuses --base-url "$url"
 check "invalid TOML is not echoed" bash -c "! grep -q placeholder '$home/out'"
+check "invalid TOML keeps the native login" login_untouched
 
 printf 'test files: %s\n' "$root"
 ((failures == 0))
