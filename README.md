@@ -141,6 +141,8 @@ Claude Code deletes transcripts after 30 days by default, so `claude/settings.js
 
 `scripts/bootstrap-linux.sh` applies both on every sync. On macOS, `./install mac apps` links the Claude settings, and `./install mac` alone does not. `~/.codex/config.toml` stays local there, so check that its `[history]` table has no `max_bytes` and no `persistence = "none"`.
 
+Gemini CLI also deletes sessions after 30 days by default. `./install` sets `general.sessionRetention.maxAge` to `365d` in `~/.gemini/settings.json` on every platform and leaves the other keys alone.
+
 ### Codex through a proxy
 
 `scripts/setup-codex-proxy.sh` points the default `~/.codex` profile at a CLIProxyAPI endpoint over the Responses API and WebSockets, with model discovery. Codex owns that file, so the script edits only its own keys and keeps a backup.

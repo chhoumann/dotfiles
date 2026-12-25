@@ -176,6 +176,10 @@
       - command: ./scripts/link-zellij-config.sh
         description: Link OS-specific Zellij config
         stdout: true
+      - command: ./scripts/bootstrap/sync-gemini-settings.sh
+        description: Keep Gemini CLI sessions for a year
+        stdout: true
+        stderr: true
       - command: ./scripts/setup-atuin-mcp.sh
         description: Register Atuin MCP for installed coding agents
         stdout: true
