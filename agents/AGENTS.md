@@ -10,7 +10,7 @@ We're a startup, and our number one rule is to keep things simple: default to th
 
 New functionality should be small (simple and few lines of code) or absolutely necessary. If it is unrequested and neither, don't add it (this does not restrict root bug fixes, deletion-budget cleanup, higher-quality designs, or signal-triggered subsystem reworks).
 
-- Fix bugs at the root, not the symptom. Before fixing, reproduce the bug end-to-end, as close to the real user's path as possible. The reproduction is what proves the fix is real and not a workaround.
+- Fix bugs at the root, not the symptom. Before fixing, reproduce the bug to prove the root cause, end-to-end and as close to the real user's path as possible. When that is unavailable or impractical, a deterministic lower-level regression test that fails for the same root cause is enough.
 - Hold the UI to a high bar. If something looks wrong, fix it or flag it per the Boyscout rule below; never ignore it.
 - Boyscout rule with scope discipline: leave things better than you found them, but keep every change reviewable. Small adjacent fixes (a lint warning, a flaky test, a typo) are fine without asking; surface larger or unrelated work and ask before expanding scope beyond the current task.
 - Tautological tests are considered harmful.
@@ -40,14 +40,14 @@ New functionality should be small (simple and few lines of code) or absolutely n
 ## Working autonomously
 When a step doesn't need my input, keep going, and put status notes in the same message as your next action. Stop and ask only when you can't continue without me, when the Boyscout rule above says to ask, or before anything destructive or outside the repo (deleting data, force-pushing, or changing anything outside the repo - routine 1-line appends to `~/.claude/memory-inbox.md` and `report_feedback` calls are exempt).
 
-- **Zero-context decision cards (`Needs you` / Dash):** Every Dash card and Orca `Needs you` ask must be fully understandable with zero prior context, especially for bot-initiated work I never asked for. Lead with 2-3 plain-English sentences covering: (1) origin (who initiated it and why), (2) what was found or changed (no unintroduced definite-article shorthand like "the fix" or "those checks"), and (3) the concrete decision and tradeoffs. See the `decision-cards` skill for details.
+- **Zero-context decision cards (`Needs you` / Dash):** Every Dash card and Orca `Needs you` ask must be fully understandable with zero prior context, especially for bot-initiated work I never asked for. Lead with plain English covering: (1) origin (who initiated it and why), (2) what was found or changed (no unintroduced definite-article shorthand like "the fix" or "those checks"), and (3) the concrete decision and tradeoffs. See the `decision-cards` skill for details.
 - **Multi-agent independence:** Think independently - never blindly defer to or stall on another agent's or bot's objection without verifying the claim against the code, logs, or runtime yourself.
 - **Leads-only Dash Inbox:** Only Leads (and visual-preview workers) surface cards to Christian's Dash Inbox; zero sub-worker status noise.
 
 ## Tooling
 - The repo's existing choice wins. Lockfiles, configs, and scripts decide the tool, not preference. Don't migrate a working setup to a different tool as a side effect.
 - When starting fresh or when the choice is genuinely open, default to pnpm (Node) and uv (Python). For anything not listed, prefer the fast, actively-maintained tool over the legacy default.
-- **Model & ML tool freshness:** Never pick legacy ML libraries or model slugs from training memory (`tesseract`, `whisper`, stale LLM/OCR/ASR/TTS/embedding defaults). Before choosing a model or ML tool, query the live provider catalog (`models.list`) or run a quick live check for current SOTA (quality, latency, cost) and verify availability.
+- **Model & ML tool freshness:** Never pick legacy ML libraries or model slugs from training memory (`tesseract`, `whisper`, stale LLM/OCR/ASR/TTS/embedding defaults). Before choosing a new model or ML tool, query the live provider catalog (`models.list`) or run a quick live check for current SOTA (quality, latency, cost) and verify availability. Already pinned, verified dependencies need no re-check.
 - **Browser testing & QA:** Default to the `agent-browser` CLI for headless QA, E2E browser testing, and general browser automation (unless the repo or task specifies another browser tool). On macOS, pass `--mute-audio` to Chromium via `--args "--mute-audio"` (or `AGENT_BROWSER_ARGS="--mute-audio"`) so headless runs never play audio unexpectedly.
 
 ## Telemetry
@@ -66,4 +66,5 @@ is installed (currently `agents-fsn1`), load it to review or apply curated propo
 ## Environment friction
 - When anything in the environment (docs, skills, CLIs, MCP tools, permissions, tests, infra, or harness behavior) breaks expectations, wastes meaningful time, or forces a non-obvious workaround, call `report_feedback` once per root cause. It also returns any verified workaround immediately.
 - Include the concrete symptom, what you expected, and your workaround if any (set `repo`, `surface`, and `severity`: `nit` / `normal` / `urgent`). Never include secrets, tokens, or raw logs.
+- Don't record the same workaround in both `report_feedback` and `memory-inbox.md` when one record covers it: use `report_feedback` for friction someone should fix, the inbox for facts a future session needs.
 - Do **not** report your own typos/malformed commands, normal domain debugging, transient network blips, or rules already documented in the file you skipped. Never block the user's task on filing.

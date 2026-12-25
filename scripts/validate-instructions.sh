@@ -69,9 +69,12 @@ if command -v git >/dev/null 2>&1 && git -C "$DOTFILES_DIR" rev-parse --is-insid
 fi
 
 if $in_git_repo; then
-  unmerged_paths="$(git -C "$DOTFILES_DIR" -c core.quotepath=false ls-files --unmerged | cut -f2- | LC_ALL=C sort -u)"
+  # Include the managed directories so a conflicted file that is missing from the
+  # working tree (modify/delete), and so not in targets, still fails.
+  unmerged_paths="$(git -C "$DOTFILES_DIR" --literal-pathspecs -c core.quotepath=false \
+    ls-files --unmerged -- agents claude/agents "${targets[@]}" | cut -f2- | LC_ALL=C sort -u)"
   if [[ -n "$unmerged_paths" ]]; then
-    printf 'ERROR: unresolved git unmerged index entries in %s:\n' "$DOTFILES_DIR" >&2
+    printf 'ERROR: unresolved git unmerged index entries for managed instruction files in %s:\n' "$DOTFILES_DIR" >&2
     while IFS= read -r path; do
       [[ -n "$path" ]] && printf '  - %s\n' "$path" >&2
     done <<< "$unmerged_paths"

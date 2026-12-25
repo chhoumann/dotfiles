@@ -11,7 +11,6 @@ model = "gpt-6.3-astra"
 approval_policy = "on-request"
 sandbox_mode = "workspace-write"
 
-tool_output_token_limit = 25000
 web_search = "live"
 
 personality = "pragmatic"

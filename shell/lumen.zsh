@@ -1,4 +1,4 @@
-# lumen diff helpers — `ld <subcommand>` dispatcher with rich completions.
+# lumen diff helpers - `ld <subcommand>` dispatcher with rich completions.
 #
 #   ld          lumen diff (current uncommitted)
 #   ld p  [#]   pick / open PR
@@ -13,7 +13,7 @@
 #   ld h        help / status header
 #
 # Hit TAB after `ld ` for subcommands, or after `ld <sub> ` for targets
-# (PR numbers, SHAs, branches, files) — all with descriptions.
+# (PR numbers, SHAs, branches, files) - all with descriptions.
 
 command -v lumen >/dev/null 2>&1 || return 0
 
@@ -43,14 +43,31 @@ ld() {
   esac
 }
 
+# ───── GitHub helpers ─────
+
+# Print every open PR through a jq filter, streaming page by page.
+_ld_open_prs() {
+  gh api --paginate 'repos/{owner}/{repo}/pulls?state=open&per_page=100' --jq ".[] | $1"
+}
+
+# Your open PRs. Author filtering uses GitHub search, which returns at most 1000 results.
+_ld_my_prs() {
+  gh pr list --author '@me' --limit 1000 --json number,title,headRefName --jq ".[] | $1"
+}
+
+# Exact number of open PRs, optionally narrowed by a search qualifier.
+_ld_pr_count() {
+  gh api "search/issues?per_page=1&q=repo:{owner}/{repo}+is:pr+is:open${1:++$1}" --jq .total_count
+}
+
 # ───── subcommand implementations ─────
 
 _ld_pr() {
   local pr="${1#\#}"
   if [[ -z "$pr" ]]; then
-    pr=$(gh pr list --limit 50 \
-          --json number,title,author,headRefName \
-          --template '{{range .}}{{printf "#%v\t%s\t%s\t%s\n" .number .title .author.login .headRefName}}{{end}}' \
+    # gh api prints HTTP error bodies to stdout; grep keeps them out of the picker.
+    pr=$(_ld_open_prs '"#\(.number)\t\(.title)\t\(.user.login)\t\(.head.ref)"' \
+        | grep --line-buffered '^#' \
         | fzf --preview 'gh pr view {1} 2>/dev/null' --preview-window=right:60% \
         | awk '{print $1}' | tr -d '#')
   fi
@@ -60,9 +77,7 @@ _ld_pr() {
 _ld_pr_mine() {
   local pr="${1#\#}"
   if [[ -z "$pr" ]]; then
-    pr=$(gh pr list --author '@me' --limit 30 \
-          --json number,title,headRefName \
-          --template '{{range .}}{{printf "#%v\t%s\t%s\n" .number .title .headRefName}}{{end}}' \
+    pr=$(_ld_my_prs '"#\(.number)\t\(.title)\t\(.headRefName)"' \
         | fzf --preview 'gh pr view {1} 2>/dev/null' --preview-window=right:60% \
         | awk '{print $1}' | tr -d '#')
   fi
@@ -72,7 +87,7 @@ _ld_pr_mine() {
 _ld_commit() {
   local sha="$1"
   if [[ -z "$sha" ]]; then
-    sha=$(git log --all --color=always --pretty=format:'%C(auto)%h %s %C(dim)%an, %ar' -n 500 \
+    sha=$(git log --all --color=always --pretty=format:'%C(auto)%h %s %C(dim)%an, %ar' \
         | fzf --ansi \
               --preview 'git show --color=always --stat --patch {1} | delta' \
               --preview-window=right:60% \
@@ -84,7 +99,7 @@ _ld_commit() {
 _ld_commit_stacked() {
   local sha="$1"
   if [[ -z "$sha" ]]; then
-    sha=$(git log --color=always --pretty=format:'%C(auto)%h %s %C(dim)%an, %ar' -n 200 \
+    sha=$(git log --color=always --pretty=format:'%C(auto)%h %s %C(dim)%an, %ar' \
         | fzf --ansi --preview 'git show --color=always --stat {1}' \
         | awk '{print $1}')
   fi
@@ -163,9 +178,8 @@ _ld_status() {
 
   if command -v gh >/dev/null && git remote get-url origin 2>/dev/null | grep -q github; then
     local open mine
-    open=$(gh pr list --limit 100 --json number -q 'length' 2>/dev/null)
-    mine=$(gh pr list --author "@me" --limit 100 --json number -q 'length' 2>/dev/null)
-    [[ -n "$open" ]] && pr_info="  PRs ${open} open / ${mine} yours"
+    open=$(_ld_pr_count 2>/dev/null) && mine=$(_ld_pr_count 'author:@me' 2>/dev/null) \
+      && pr_info="  PRs ${open} open / ${mine} yours"
   fi
 
   print -P "%F{cyan}━━ ${PWD:t} ━━%f  %F{green}${branch}%f → %F{yellow}${base:-(no upstream)}%f${ab}"
@@ -193,31 +207,31 @@ _ld_help() {
 # ───── zsh completion ─────
 
 _ld_complete_pr() {
+  local out
   local -a prs
-  prs=("${(@f)$(gh pr list --limit 50 \
-      --json number,title,author \
-      --jq '.[] | "\(.number):\(.author.login) — \(.title)"' 2>/dev/null)}")
+  out=$(_ld_open_prs '"\(.number):\(.user.login) - \(.title)"' 2>/dev/null) || return
+  prs=("${(@f)out}")
   _describe -t prs 'open PR' prs
 }
 
 _ld_complete_pr_mine() {
   local -a prs
-  prs=("${(@f)$(gh pr list --author '@me' --limit 30 \
-      --json number,title,headRefName \
-      --jq '.[] | "\(.number):\(.headRefName) — \(.title)"' 2>/dev/null)}")
+  prs=("${(@f)$(_ld_my_prs '"\(.number):\(.headRefName) - \(.title)"' 2>/dev/null)}")
   _describe -t prs 'your PR' prs
 }
 
 _ld_complete_commit() {
   local -a commits
-  commits=("${(@f)$(git log --pretty=format:'%h:%s' -n 200 2>/dev/null)}")
+  # zsh takes about 0.07s to list 5000 entries but 4s for 50000, which would block
+  # the prompt. The `ld c` and `ld cs` pickers stream the full history.
+  commits=("${(@f)$(git log --pretty=format:'%h:%s' -n 5000 2>/dev/null)}")
   _describe -t commits 'commit' commits
 }
 
 _ld_complete_branch() {
   local -a branches
   branches=("${(@f)$(git for-each-ref --sort=-committerdate \
-      --format='%(refname:short):%(committerdate:relative) — %(contents:subject)' \
+      --format='%(refname:short):%(committerdate:relative) - %(contents:subject)' \
       refs/heads/ 2>/dev/null)}")
   _describe -t branches 'branch' branches
 }
