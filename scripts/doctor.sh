@@ -104,7 +104,11 @@ fi
 check_symlink_into_repo "$HOME/.zshrc" "~/.zshrc"
 check_symlink_into_repo "$HOME/.zprofile" "~/.zprofile"
 check_symlink_into_repo "$HOME/.zshenv" "~/.zshenv"
-check_symlink_into_repo "$HOME/.npmrc" "~/.npmrc"
+if [[ -f "$HOME/.npmrc" && ! -L "$HOME/.npmrc" ]]; then
+  pass "~/.npmrc is a local file"
+else
+  fail "~/.npmrc is missing or a symlink; run ./install"
+fi
 check_symlink_into_repo "$HOME/.config/topgrade.toml" "~/.config/topgrade.toml"
 check_symlink_into_repo "$HOME/.config/uv/uv.toml" "~/.config/uv/uv.toml"
 check_symlink_into_repo "$HOME/.config/atuin/config.toml" '~/.config/atuin/config.toml'
