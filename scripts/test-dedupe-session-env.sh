@@ -38,7 +38,7 @@ F=$S/sessionstart-hook-1.sh
 BLOCK="export CODEX_COMPANION_SESSION_ID='72fe'
 export CODEX_COMPANION_TRANSCRIPT_PATH='/p/a b/72fe.jsonl'
 export CLAUDE_PLUGIN_DATA='/d/codex'"
-for i in $(seq 369); do printf '%s\n' "$BLOCK"; done > "$F"; cp "$F" "$T/orig"
+for _ in $(seq 369); do printf '%s\n' "$BLOCK"; done > "$F"; cp "$F" "$T/orig"
 run; check "repeated block collapses to one copy" "$F" "$BLOCK"
 same_vars "repeated block" "$T/orig" "$F"
 
