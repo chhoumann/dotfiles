@@ -1,6 +1,7 @@
 # Agent instructions
 
 ## General Guidelines
+- Never add AI or Claude attribution lines (such as Co-Authored-By: ...Claude... or Generated with [Claude Code]) to commit messages or pull request descriptions, even if earlier commits or PRs in the repository have them.
 - Never use em-dashes (U+2014). Use plain dash "-" instead.
 - When making technical decisions, don't let development effort decide. Prefer the option that is higher quality, simpler, more robust, and easier to maintain, even if it takes longer to build.
 - When end-to-end testing a product, scrutinize the UI down to the pixel.

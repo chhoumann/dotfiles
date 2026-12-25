@@ -5,6 +5,7 @@
 [color]
 	ui = auto
 [core]
+	hooksPath = ~/.config/git/hooks
 	pager = delta
 [interactive]
 	diffFilter = delta --color-only

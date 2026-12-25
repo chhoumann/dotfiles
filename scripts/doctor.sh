@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+# Tildes in display labels should stay literal.
+# shellcheck disable=SC2088
 set -euo pipefail
 
 DOTFILES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -17,6 +19,14 @@ fail() {
   printf 'FAIL %s\n' "$1"
   failures=$((failures + 1))
 }
+
+add_check() {
+  "$2" "$1: $3 ($4)"
+}
+
+# shellcheck source=scripts/check-attribution.sh
+source "$DOTFILES_DIR/scripts/check-attribution.sh"
+check_attribution
 
 check_symlink_into_repo() {
   local path="$1"
@@ -66,6 +76,7 @@ else
   fail "vite+ env file present"
 fi
 
+# shellcheck disable=SC2016  # Expand in the child zsh.
 node_info="$(env -i HOME="$HOME" USER="${USER:-}" LOGNAME="${LOGNAME:-}" SHELL=/bin/zsh PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin /bin/zsh -lic 'printf "%s\n%s\n%s\n%s\n" "$(whence -p node)" "$(whence -p npm)" "$(node -v)" "$(npm -v)"' 2>/dev/null || true)"
 node_path="$(printf '%s\n' "$node_info" | sed -n '1p')"
 npm_path="$(printf '%s\n' "$node_info" | sed -n '2p')"
@@ -82,6 +93,7 @@ else
   fail "npm resolves via Vite+"
 fi
 
+# shellcheck disable=SC2016  # Expand in the child zsh.
 pw_skip_gc="$(env -i HOME="$HOME" USER="${USER:-}" LOGNAME="${LOGNAME:-}" SHELL=/bin/zsh /bin/zsh -c 'printf "%s" "${PLAYWRIGHT_SKIP_BROWSER_GC-}"' 2>/dev/null || true)"
 if [[ "$pw_skip_gc" == "1" ]]; then
   pass "PLAYWRIGHT_SKIP_BROWSER_GC=1 in non-interactive zsh"

@@ -80,8 +80,13 @@ else
   add_check codex_policy fail "Codex config is missing" "$codex_config"
 fi
 
+scripts_dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+# shellcheck source=scripts/check-attribution.sh
+source "$scripts_dir/check-attribution.sh"
+check_attribution
+
 claude_settings="$HOME/.claude/settings.json"
-if [[ -r "$claude_settings" ]] && jq -e . "$claude_settings" >/dev/null 2>&1; then
+if [[ -r "$claude_settings" ]] && jq -es 'length == 1 and (.[0] | type == "object")' "$claude_settings" >/dev/null 2>&1; then
   claude_mode="$(jq -r '.permissions.defaultMode // "missing"' "$claude_settings")"
   if [[ "$claude_mode" == auto ]]; then
     add_check claude_policy pass "Claude uses automatic permissions" "$claude_mode"
@@ -233,7 +238,7 @@ else
   add_check repo_instructions pass "repository instructions match active worktrees" "checked=${instruction_checked}"
 fi
 
-dotfiles_agents="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)/agents/AGENTS.md"
+dotfiles_agents="$scripts_dir/../agents/AGENTS.md"
 global_instr_missing=()
 for rel in ".codex/AGENTS.md" ".claude/CLAUDE.md" ".gemini/GEMINI.md"; do
   instr_path="$HOME/$rel"

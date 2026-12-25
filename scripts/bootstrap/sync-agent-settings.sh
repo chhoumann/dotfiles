@@ -18,6 +18,7 @@ if [[ -s "$claude_settings" ]]; then
     jq -s '
       .[0] as $local | .[1] as $baseline |
       ($local * $baseline)
+      | .attribution = $baseline.attribution
       | if ($baseline.permissions | type == "object") and ($baseline.permissions | has("allow")) then
           .permissions.allow = $baseline.permissions.allow
         elif (.permissions | type == "object") then
