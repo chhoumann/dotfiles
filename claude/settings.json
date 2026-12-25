@@ -6,6 +6,7 @@
     "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-4-6",
     "PLAYWRIGHT_SKIP_BROWSER_GC": "1"
   },
+  "cleanupPeriodDays": 365,
   "includeCoAuthoredBy": false,
   "permissions": {
     "allow": [

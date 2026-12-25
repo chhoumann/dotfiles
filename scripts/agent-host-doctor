@@ -88,6 +88,12 @@ if [[ -r "$claude_settings" ]] && jq -e . "$claude_settings" >/dev/null 2>&1; th
   else
     add_check claude_policy fail "Claude automatic permissions are not configured" "$claude_mode"
   fi
+  claude_retention="$(jq -r '.cleanupPeriodDays // "missing"' "$claude_settings")"
+  if jq -e '.cleanupPeriodDays | type == "number" and . >= 365' "$claude_settings" >/dev/null; then
+    add_check claude_retention pass "Claude keeps transcripts for at least a year" "$claude_retention"
+  else
+    add_check claude_retention fail "Claude deletes transcripts too early" "$claude_retention"
+  fi
 else
   add_check claude_policy fail "Claude settings are missing or invalid" "$claude_settings"
 fi
