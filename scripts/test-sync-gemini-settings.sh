@@ -35,6 +35,12 @@ cp "$home/.gemini/settings.json" "$home/first.json"
 check "second sync succeeds" run
 check "second sync changes nothing" cmp "$home/first.json" "$home/.gemini/settings.json"
 
+home="$root/blank"
+mkdir -p "$home/.gemini"
+printf ' \n\n' >"$home/.gemini/settings.json"
+check "blank settings sync" run
+check "blank settings keep sessions for a year" gemini '.general.sessionRetention.maxAge == "365d"'
+
 home="$root/invalid"
 mkdir -p "$home/.gemini"
 echo '{"general":' >"$home/.gemini/settings.json"
