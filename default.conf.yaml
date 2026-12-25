@@ -20,6 +20,9 @@
       ~/.gitconfig:
           force: true
           path: gitconfig
+      ~/.config/git/hooks:
+          create: true
+          path: config/git/hooks
       ~/.config/git/ignore:
           create: true
           force: true

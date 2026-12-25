@@ -37,10 +37,25 @@ PY
 }
 keeps_history() { codex 'c["history"] == {"persistence": "save-all"}'; }
 
+no_attribution() {
+  claude '.attribution == {"commit":"","pr":"","sessionUrl":false} and .includeCoAuthoredBy == false'
+}
+
 new_home fresh
 check "fresh home syncs" run
 check "fresh home keeps Claude transcripts for a year" claude '.cleanupPeriodDays == 365'
 check "fresh home keeps all Codex history" keeps_history
+check "fresh home disables attribution" no_attribution
+
+for stale in false '{"commit":"foo","extra":1}'; do
+  new_home "stale-$(jq -r type <<<"$stale")"
+  settings="$home/.claude/settings.json"
+  jq -n --argjson old "$stale" '{attribution:$old, includeCoAuthoredBy:true}' >"$settings"
+  chmod 600 "$settings"
+  check "sync with attribution $stale" run
+  check "replace attribution $stale" no_attribution
+  check "keep private settings mode" "$py" -c 'import os, sys; assert os.stat(sys.argv[1]).st_mode & 0o777 == 0o600' "$settings"
+done
 
 new_home existing
 echo '{"cleanupPeriodDays": 30, "hooks": {"Stop": []}}' >"$home/.claude/settings.json"

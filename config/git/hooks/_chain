@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -eu
+
+# During git init, reference-transaction runs before HEAD exists.
+if ! common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
+  common="${GIT_DIR:-.git}"
+fi
+repo_hook="$common/hooks/${0##*/}"
+if [[ -f "$repo_hook" && -x "$repo_hook" && ! "$repo_hook" -ef "$0" ]]; then
+  exec "$repo_hook" "$@"
+fi
