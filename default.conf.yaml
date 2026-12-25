@@ -66,6 +66,11 @@
           create: true
           relink: true
           force: true
+      ~/.claude/hooks:
+          path: claude/hooks
+          create: true
+          relink: true
+          if: '[ "$(uname -s)" = Linux ]'
       ~/.local/bin/zellij-cwd-launch:
           path: scripts/zellij-cwd-launch
           create: true

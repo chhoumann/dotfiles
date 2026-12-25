@@ -34,6 +34,18 @@ else
 fi
 echo "merged claude baseline into $claude_settings"
 
+# claude/hooks/dedupe-session-env.sh needs a hook entry. It is added to the
+# live list here and kept out of the baseline, because the merge above
+# replaces whole arrays and would drop the entries other installers put in
+# the same list.
+# shellcheck disable=SC2016  # $HOME must stay literal; the hook's shell expands it.
+guard_hook='"$HOME/.claude/hooks/dedupe-session-env.sh"'
+with_guard="$(jq --arg cmd "$guard_hook" '
+  if any(.hooks.UserPromptSubmit[]?.hooks[]?; .command == $cmd) then .
+  else .hooks.UserPromptSubmit += [{hooks: [{type: "command", command: $cmd}]}] end
+' "$claude_settings")"
+printf '%s\n' "$with_guard" > "$claude_settings"
+
 mkdir -p "$HOME/.codex"
 codex_config="$HOME/.codex/config.toml"
 if [[ ! -f "$codex_config" ]]; then
