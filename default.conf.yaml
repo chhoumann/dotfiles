@@ -105,6 +105,10 @@
           relink: true
           force: true
           if: '[ "$(uname -s)" = Linux ]'
+      ~/.config/rex/init.lua:
+          path: config/rex/init.lua
+          create: true
+          relink: true
       ~/.config/environment.d/90-playwright.conf:
           path: config/environment.d/90-playwright.conf
           create: true
