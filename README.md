@@ -143,6 +143,10 @@ Claude Code deletes transcripts after 30 days by default, so `claude/settings.js
 
 Gemini CLI also deletes sessions after 30 days by default. `./install` sets `general.sessionRetention.maxAge` to `365d` in `~/.gemini/settings.json` on every platform and leaves the other keys alone.
 
+### npm login
+
+`~/.npmrc` is a local file on each machine, because `npm login` writes a plain-text token into it. `./install` copies the release-age policy from `npmrc` into it and keeps every other line. Change the policy in `npmrc`, and log in with `npm login`.
+
 ### Codex through a proxy
 
 `scripts/setup-codex-proxy.sh` points the default `~/.codex` profile at a CLIProxyAPI endpoint over the Responses API and WebSockets, with model discovery. Codex owns that file, so the script edits only its own keys and keeps a backup.
@@ -260,7 +264,7 @@ dotfiles/
 4. **Edit configs**: Modify stable app configurations in `config/`
 5. **Use `~/.zprofile.local` / `~/.zshrc.local`**: Keep machine-local overrides out of tracked core config
 6. **Use `~/.gitconfig.local`**: Keep machine-specific git identity out of tracked config
-7. **Use `~/.config/secrets/api.env`**: Keep exported secrets like `NPM_TOKEN` out of the repo while still letting tracked config reference them
+7. **Use `~/.config/secrets/api.env`**: Keep exported secrets out of the repo while still letting tracked config reference them
 
 ## Resources
 

@@ -56,11 +56,6 @@ path=("${(@)path:#$PNPM_HOME}")
 
 unfunction _dotfiles_path_prepend _dotfiles_path_append
 
-# ~/.npmrc references ${NPM_TOKEN}; yarn 1 hard-fails env expansion when the
-# variable is unset. Default it empty (yarn sends no auth header for a falsy
-# token); export a real token in publishing sessions to override.
-export NPM_TOKEN="${NPM_TOKEN:-}"
-
 # Rouse client config (ROUSE_URL, ROUSE_TOKEN) lives outside the repo, so agent
 # shells (`zsh -c`) reach the rouse daemon without sourcing it by hand.
 if [[ -r "${XDG_CONFIG_HOME:-$HOME/.config}/rouse/env" ]]; then

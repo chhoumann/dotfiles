@@ -285,7 +285,7 @@ fi
 
 # npm globals go under ~/.local so the agent CLIs can update themselves
 # without sudo (uca, `claude update`). Set in npm's machine-global config,
-# not ~/.npmrc, which dotbot links to the repo file shared with the Mac.
+# not ~/.npmrc, which holds the shared policy and the machine's npm login.
 # Single quotes keep ${HOME} literal; npm expands it per user.
 npm_globalconfig="$(npm config get globalconfig)"
 if ! sudo grep -qs '^prefix=' "$npm_globalconfig"; then

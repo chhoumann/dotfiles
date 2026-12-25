@@ -45,9 +45,6 @@
       ~/.bashrc:
           force: true
           path: bashrc
-      ~/.npmrc:
-          force: true
-          path: npmrc
       # Shared agent instructions: one file, read by Codex, Claude Code, and Gemini/Antigravity.
       ~/.codex/AGENTS.md:
           path: agents/AGENTS.md
@@ -180,6 +177,10 @@
       - command: ./scripts/link-zellij-config.sh
         description: Link OS-specific Zellij config
         stdout: true
+      - command: ./scripts/bootstrap/sync-npmrc.sh
+        description: Sync the npm release-age policy
+        stdout: true
+        stderr: true
       - command: ./scripts/bootstrap/sync-gemini-settings.sh
         description: Keep Gemini CLI sessions for a year
         stdout: true
