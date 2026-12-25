@@ -19,6 +19,11 @@ approvals_reviewer = "auto_review"
 
 service_tier = "default"
 
+# Never set max_bytes here: it drops the oldest prompts from history.jsonl.
+# Session transcripts under ~/.codex/sessions have no age or size limit.
+[history]
+persistence = "save-all"
+
 [features]
 goals = true
 plugins = true
