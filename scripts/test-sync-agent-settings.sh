@@ -35,6 +35,10 @@ c = tomllib.loads(open(sys.argv[1]).read())
 sys.exit(not eval(sys.argv[2]))
 PY
 }
+# Matches when the hooks are exactly $1 plus the session-env guard, added last.
+hooks_are() {
+  claude ".hooks == ($1 | .UserPromptSubmit += [{hooks: [{type: \"command\", command: \"\\\"\$HOME/.claude/hooks/dedupe-session-env.sh\\\"\"}]}])"
+}
 keeps_history() { codex 'c["history"] == {"persistence": "save-all"}'; }
 
 no_attribution() {
@@ -46,6 +50,7 @@ check "fresh home syncs" run
 check "fresh home keeps Claude transcripts for a year" claude '.cleanupPeriodDays == 365'
 check "fresh home keeps all Codex history" keeps_history
 check "fresh home disables attribution" no_attribution
+check "fresh home gets the session-env guard" hooks_are '{}'
 
 for stale in false '{"commit":"foo","extra":1}'; do
   new_home "stale-$(jq -r type <<<"$stale")"
@@ -58,7 +63,8 @@ for stale in false '{"commit":"foo","extra":1}'; do
 done
 
 new_home existing
-echo '{"cleanupPeriodDays": 30, "hooks": {"Stop": []}}' >"$home/.claude/settings.json"
+other_hooks='{"Stop": [], "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "other"}]}]}'
+echo "{\"cleanupPeriodDays\": 30, \"hooks\": $other_hooks}" >"$home/.claude/settings.json"
 cat >"$home/.codex/config.toml" <<'TOML'
 model = "local-model"
 
@@ -67,7 +73,7 @@ goals = false
 TOML
 check "existing home syncs" run
 check "short Claude retention is raised" claude '.cleanupPeriodDays == 365'
-check "local Claude keys survive" claude '.hooks == {"Stop": []}'
+check "local Claude hooks survive next to the guard" hooks_are "$other_hooks"
 check "Codex history is added" keeps_history
 check "local Codex keys survive" codex 'c["model"] == "local-model" and c["features"] == {"goals": False}'
 cp "$home/.claude/settings.json" "$home/claude.first"
