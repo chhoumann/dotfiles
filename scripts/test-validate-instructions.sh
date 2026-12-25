@@ -327,6 +327,63 @@ test_git_stash_pop_unmerged_index_blocked() {
   pass "$name"
 }
 
+# Leave <path> unmerged in the index through a real merge conflict; "delete"
+# makes our side remove it, so it is also absent from the working tree.
+make_merge_conflict() {
+  local repo_dir="$1" path="$2" ours="$3"
+  mkdir -p "$(dirname "$repo_dir/$path")"
+  printf 'base\n' > "$repo_dir/$path"
+  git -C "$repo_dir" add "$path"
+  git -C "$repo_dir" commit -q -m "base"
+  git -C "$repo_dir" checkout -q -b theirs
+  printf 'theirs\n' > "$repo_dir/$path"
+  git -C "$repo_dir" commit -q -am "theirs"
+  git -C "$repo_dir" checkout -q -
+  if [[ "$ours" == "delete" ]]; then
+    git -C "$repo_dir" rm -q "$path"
+  else
+    printf 'ours\n' > "$repo_dir/$path"
+  fi
+  git -C "$repo_dir" commit -q -am "ours"
+  git -C "$repo_dir" merge theirs >/dev/null 2>&1 || true
+  rm -f "$repo_dir/$path"
+  [[ -n "$(git -C "$repo_dir" ls-files --unmerged -- "$path")" ]]
+}
+
+test_unrelated_unmerged_file_allowed() {
+  local name="unrelated_unmerged_file_allowed"
+  setup_isolated_env "$name"
+  local repo_dir="$TMP_ROOT/$name/repo"
+
+  if ! make_merge_conflict "$repo_dir" "notes.txt" edit; then
+    fail "$name" "fixture did not leave notes.txt unmerged"
+    return
+  fi
+  if ! "$repo_dir/scripts/validate-instructions.sh" "$repo_dir" >/dev/null 2>&1; then
+    fail "$name" "validation failed on an unmerged file that is not a managed instruction file"
+    return
+  fi
+
+  pass "$name"
+}
+
+test_deleted_managed_unmerged_file_blocked() {
+  local name="deleted_managed_unmerged_file_blocked"
+  setup_isolated_env "$name"
+  local repo_dir="$TMP_ROOT/$name/repo"
+
+  if ! make_merge_conflict "$repo_dir" "claude/agents/reviewer.md" delete; then
+    fail "$name" "fixture did not leave reviewer.md unmerged"
+    return
+  fi
+  if "$repo_dir/scripts/validate-instructions.sh" "$repo_dir" >/dev/null 2>&1; then
+    fail "$name" "validation passed with an unmerged managed file missing from the working tree"
+    return
+  fi
+
+  pass "$name"
+}
+
 test_staged_conflict_markers_blocked() {
   local name="staged_conflict_markers_blocked"
   setup_isolated_env "$name"
@@ -431,6 +488,8 @@ test_clean_install_and_bootstrap
 test_conflict_markers_block_fresh_install
 test_conflict_markers_preserve_existing_symlinks
 test_git_stash_pop_unmerged_index_blocked
+test_unrelated_unmerged_file_allowed
+test_deleted_managed_unmerged_file_blocked
 test_staged_conflict_markers_blocked
 test_secondary_instruction_files_checked
 test_dry_run_behavior
