@@ -4,7 +4,7 @@
 
 sync_address = "https://atuin.ts.bagerbach.com"
 auto_sync = true
-sync_frequency = "5m"
+sync_frequency = "15m"
 secrets_filter = true
 enter_accept = true
 search_mode = "daemon-fuzzy"
@@ -21,7 +21,7 @@ mode = "full"
 [daemon]
 enabled = true
 autostart = true
-sync_frequency = 300
+sync_frequency = 900
 
 [threads]
 enabled = true

@@ -8,4 +8,5 @@ min-release-age-exclude[]=opencode-linux-*
 min-release-age-exclude[]=opencode-windows-*
 min-release-age-exclude[]=@xai-official/grok*
 min-release-age-exclude[]=@earendil-works/pi-*
+min-release-age-exclude[]=@chhoumann/*
 //registry.npmjs.org/:_authToken=${NPM_TOKEN}

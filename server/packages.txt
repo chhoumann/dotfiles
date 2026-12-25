@@ -5,6 +5,7 @@ vdo
 thin-provisioning-tools
 xfsprogs
 mdadm
+nvme-cli
 # Memory / resource control
 systemd-zram-generator
 systemd-oomd
