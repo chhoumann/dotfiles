@@ -199,6 +199,8 @@ setopt hist_find_no_dups
 # terminal, so a plain `ls` would hang on an open pipe or print nothing.
 if [[ -n "${CLAUDECODE-}" || -n "${CODEX_MANAGED_BY_NPM-}" || -n "${CODEX_MANAGED_BY_BUN-}" ]]; then
   _agent_shell=1
+  # Bash-like word splitting and globbing, and no `=cmd` expansion (`echo ====` errors in zsh).
+  setopt sh_word_split no_nomatch no_equals
 fi
 
 # -- Completion styling --
@@ -518,8 +520,8 @@ path=("${(@)path:#$PNPM_HOME}")
 [[ -d "$HOME/.safe-chain/bin" ]] && path+=("$HOME/.safe-chain/bin")
 
 _safe_chain_print_warning() {
-  printf "\033[43;30mWarning:\033[0m safe-chain is not available to protect you from installing malware. %s will run without it.\n" "$1"
-  printf "Install safe-chain by using \033[36mnpm install -g @aikidosec/safe-chain\033[0m.\n"
+  printf "\033[43;30mWarning:\033[0m safe-chain is not available to protect you from installing malware. %s will run without it.\n" "$1" >&2
+  printf "Install safe-chain by using \033[36mnpm install -g @aikidosec/safe-chain\033[0m.\n" >&2
 }
 
 _safe_chain_wrap() {
