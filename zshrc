@@ -199,8 +199,6 @@ setopt hist_find_no_dups
 # terminal, so a plain `ls` would hang on an open pipe or print nothing.
 if [[ -n "${CLAUDECODE-}" || -n "${CODEX_MANAGED_BY_NPM-}" || -n "${CODEX_MANAGED_BY_BUN-}" ]]; then
   _agent_shell=1
-  # Bash-like word splitting and globbing, and no `=cmd` expansion (`echo ====` errors in zsh).
-  setopt sh_word_split no_nomatch no_equals
 fi
 
 # -- Completion styling --
@@ -667,7 +665,7 @@ fi
 
 # Keep personal shims ahead of tool-managed bins so wrappers in ~/.local/bin
 # override package launchers when needed.
-path=("$HOME/.local/bin" ${path:#$HOME/.local/bin})
+path=("$HOME/.local/bin" "${(@)path:#$HOME/.local/bin}")
 # Inside Rex terminals, keep the app's own rex first so it matches its server.
 path_prepend "${REX_BIN_DIR-}"
 
@@ -684,3 +682,9 @@ _dotfiles_load_op_service_account_token() {
 }
 typeset -ag preexec_functions
 preexec_functions=("${(@)preexec_functions:#_dotfiles_load_op_service_account_token}" _dotfiles_load_op_service_account_token)
+
+# Agents write bash: split words and pass unmatched globs through like bash, and turn off
+# `=cmd` expansion (`echo ====` errors in zsh). Set last, because this file is written for zsh.
+if [[ -n "${_agent_shell-}" ]]; then
+  setopt sh_word_split no_nomatch no_equals
+fi
