@@ -44,29 +44,20 @@ printf '[Journal]\nStorage=persistent\nSystemMaxUse=1G\n' > /etc/systemd/journal
 echo "== heavy home dirs live on /data (root LV is small)"
 install -d -o christian -g christian /data/home /data/home/tmp
 chmod 700 /data/home/tmp
-if grep -q '^TMPDIR=' /etc/environment; then
-    sed -i 's|^TMPDIR=.*|TMPDIR=/data/home/tmp|' /etc/environment
-else
-    echo 'TMPDIR=/data/home/tmp' >> /etc/environment
-fi
-if grep -q '^CODEX_HOME=' /etc/environment; then
-    sed -i 's|^CODEX_HOME=.*|CODEX_HOME=/data/home/codex|' /etc/environment
-else
-    echo 'CODEX_HOME=/data/home/codex' >> /etc/environment
-fi
-if grep -q '^PLAYWRIGHT_SKIP_BROWSER_GC=' /etc/environment; then
-    sed -i 's|^PLAYWRIGHT_SKIP_BROWSER_GC=.*|PLAYWRIGHT_SKIP_BROWSER_GC=1|' /etc/environment
-else
-    echo 'PLAYWRIGHT_SKIP_BROWSER_GC=1' >> /etc/environment
-fi
-printf '%s\n' 'export TMPDIR=/data/home/tmp' > /etc/profile.d/data-tmp.sh
-printf '%s\n' 'export CODEX_HOME=/data/home/codex' > /etc/profile.d/codex-home.sh
-printf '%s\n' 'export PLAYWRIGHT_SKIP_BROWSER_GC=1' > /etc/profile.d/playwright.sh
-chmod 644 /etc/profile.d/data-tmp.sh /etc/profile.d/codex-home.sh /etc/profile.d/playwright.sh
-install -d -o christian -g christian /home/christian/.config/environment.d
-printf '%s\n' 'TMPDIR=/data/home/tmp' > /home/christian/.config/environment.d/99-data-tmp.conf
-printf '%s\n' 'CODEX_HOME=/data/home/codex' > /home/christian/.config/environment.d/99-codex-home.conf
-chown christian:christian /home/christian/.config/environment.d/99-data-tmp.conf \
+
+echo "== shared environment for systemd and PAM logins"
+install -d /etc/environment.d
+install -m 644 "$SERVER_DIR/etc/environment.d/50-agentbox.conf" /etc/environment.d/
+touch /etc/environment
+while IFS='=' read -r key value; do
+    [[ "$key" == [A-Z]* ]] || continue
+    sed -i "/^$key=/d" /etc/environment
+    echo "$key=$value" >> /etc/environment
+done < "$SERVER_DIR/etc/environment.d/50-agentbox.conf"
+# Copies from earlier versions of this script. The profile.d ones overrode the caller's values.
+sed -i '/^PLAYWRIGHT_SKIP_BROWSER_GC=/d' /etc/environment
+rm -f /etc/profile.d/data-tmp.sh /etc/profile.d/codex-home.sh /etc/profile.d/playwright.sh \
+    /home/christian/.config/environment.d/99-data-tmp.conf \
     /home/christian/.config/environment.d/99-codex-home.conf
 
 ensure_bind_mount() {

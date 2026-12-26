@@ -1,0 +1,8 @@
+#!/bin/sh
+# Linked as ~/.local/bin/pkill and pgrep on Linux. `bash -c 'pkill -f server'` has "server"
+# in its own arguments, so procps pkill kills the calling shell and pgrep always finds a
+# match. Skip the caller's own processes, as BSD pkill and pgrep do.
+name="${0##*/}"
+native="/usr/bin/$name"
+[ -x "$native" ] || native="/run/current-system/sw/bin/$name" # NixOS
+exec "$native" --ignore-ancestors "$@"

@@ -2,7 +2,7 @@
       link:
           relink: true
 
-- clean: ["~"]
+- clean: ["~", "~/.local/bin", "~/.config/environment.d"]
 
 - link:
       ~/.gitconfig.os:
@@ -96,13 +96,25 @@
           create: true
           relink: true
           force: true
-      ~/.local/bin/agent-auth-doctor:
-          path: scripts/agent-auth-doctor
+      ~/.local/bin/agent-host-doctor:
+          path: scripts/agent-host-doctor
           create: true
           relink: true
           force: true
-      ~/.local/bin/agent-host-doctor:
-          path: scripts/agent-host-doctor
+      ~/.local/bin/tail:
+          path: scripts/tail
+          create: true
+          relink: true
+          force: true
+          if: '[ "$(uname -s)" = Linux ]'
+      ~/.local/bin/pkill:
+          path: scripts/pkill
+          create: true
+          relink: true
+          force: true
+          if: '[ "$(uname -s)" = Linux ]'
+      ~/.local/bin/pgrep:
+          path: scripts/pkill
           create: true
           relink: true
           force: true
@@ -111,8 +123,8 @@
           path: config/rex/init.lua
           create: true
           relink: true
-      ~/.config/environment.d/90-playwright.conf:
-          path: config/environment.d/90-playwright.conf
+      ~/.config/environment.d/90-agents.conf:
+          path: config/environment.d/90-agents.conf
           create: true
           relink: true
           force: true

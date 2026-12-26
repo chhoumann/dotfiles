@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Secret-safe health check for Linux coding-agent hosts.
+# Secret-safe health check for coding-agent hosts: host, agent policy, environment and
+# logins. Runs on Linux and on macOS, which ships bash 3.2. Checks that need a login or
+# hardware this host does not have report "skip", so nothing is left out silently.
 set -euo pipefail
 
 format="human"
@@ -18,311 +20,618 @@ esac
 
 command -v jq >/dev/null || { echo "agent-host-doctor requires jq" >&2; exit 2; }
 
+repo="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+linux=false
+[[ "$(uname -s)" == Linux ]] && linux=true
+# Fixture roots for scripts/test-agent-host-doctor.sh.
+proc="${AGENT_HOST_DOCTOR_PROC:-/proc}"
+sys="${AGENT_HOST_DOCTOR_SYS:-/sys}"
+pstore="${AGENT_HOST_DOCTOR_PSTORE:-/var/lib/systemd/pstore}"
+managed_settings="${AGENT_HOST_DOCTOR_MANAGED_SETTINGS:-/etc/claude-code/managed-settings.json}"
+
 checks=()
-failures=0
-warnings=0
 
 add_check() {
-  local id="$1" status="$2" summary="$3" actual="${4:-}"
-  checks+=("$(jq -cn \
-    --arg id "$id" \
-    --arg status "$status" \
-    --arg summary "$summary" \
-    --arg actual "$actual" \
+  checks+=("$(jq -cn --arg id "$1" --arg status "$2" --arg summary "$3" --arg actual "${4:-}" \
     '{id:$id,status:$status,summary:$summary,actual:$actual}')")
-  if [[ "$status" == fail ]]; then
-    failures=$((failures + 1))
-  fi
-  if [[ "$status" == warn ]]; then
-    warnings=$((warnings + 1))
+}
+
+device_of() { df -P "$1" 2>/dev/null | awk 'NR == 2 {print $1}'; }
+
+join_lines() { paste -sd, -; }
+
+# --- Host ---
+
+check_root_disk() {
+  local use
+  use="$(df -P / | awk 'NR == 2 {gsub(/%/, "", $5); print $5}')"
+  if ((use >= 90)); then
+    add_check root_disk fail "root filesystem is nearly full" "${use}%"
+  elif ((use >= 80)); then
+    add_check root_disk warn "root filesystem has limited headroom" "${use}%"
+  else
+    add_check root_disk pass "root filesystem has headroom" "${use}%"
   fi
 }
 
-top_level_toml() {
-  local file="$1" key="$2"
-  sed -nE "s/^${key}[[:space:]]*=[[:space:]]*\"?([^\"]*)\"?[[:space:]]*$/\1/p" "$file" | head -1
+# Only a host with a separate /data volume can keep T3 off root.
+check_t3_storage() {
+  [[ -d "$HOME/.t3" ]] || { add_check t3_storage skip "T3 is not installed" "$HOME/.t3"; return; }
+  local root_device t3_device data_device
+  root_device="$(device_of /)"
+  t3_device="$(device_of "$HOME/.t3")"
+  data_device="$(device_of /data)"
+  if [[ "$t3_device" != "$root_device" ]]; then
+    add_check t3_storage pass "T3 state is off the root filesystem" "$t3_device"
+  elif [[ -z "$data_device" || "$data_device" == "$root_device" ]]; then
+    add_check t3_storage pass "host has a single volume" "$root_device"
+  else
+    add_check t3_storage fail "T3 state is on the root filesystem instead of /data" "$t3_device"
+  fi
 }
 
-root_use="$(df -P / | awk 'NR == 2 {gsub(/%/, "", $5); print $5}')"
-if ((root_use >= 90)); then
-  add_check root_disk fail "root filesystem is nearly full" "${root_use}%"
-elif ((root_use >= 80)); then
-  add_check root_disk warn "root filesystem has limited headroom" "${root_use}%"
-else
-  add_check root_disk pass "root filesystem has headroom" "${root_use}%"
-fi
-
-if [[ -d "$HOME/.t3" ]]; then
-  t3_kib="$( { du -sk "$HOME/.t3" 2>/dev/null || true; } | awk 'NR == 1 {value=$1} END {print value + 0}')"
-  t3_mib=$((t3_kib / 1024))
-  root_device="$(df -P / | awk 'NR == 2 {print $1}')"
-  t3_device="$(df -P "$HOME/.t3" | awk 'NR == 2 {print $1}')"
-  if [[ "$t3_device" == "$root_device" ]] && ((t3_mib >= 1024)); then
-    add_check t3_storage fail "large T3 state is stored on the root filesystem" "${t3_mib} MiB on ${t3_device}"
-  elif [[ "$t3_device" == "$root_device" ]]; then
-    add_check t3_storage warn "T3 state is stored on the root filesystem" "${t3_mib} MiB on ${t3_device}"
+check_mounts() {
+  local declared mounted missing
+  declared="$(findmnt -rn --fstab -o TARGET,OPTIONS | awk '$1 ~ /^\// && $2 !~ /(^|,)noauto(,|$)/ {print $1}' | sort -u)"
+  mounted="$(findmnt -rn -o TARGET | sort -u)"
+  missing="$(comm -23 <(printf '%s\n' "$declared") <(printf '%s\n' "$mounted") | sed '/^$/d' | join_lines)"
+  if [[ -n "$missing" ]]; then
+    add_check mounts fail "mounts declared in fstab are missing" "$missing"
   else
-    add_check t3_storage pass "T3 state is off the root filesystem" "${t3_mib} MiB on ${t3_device}"
+    add_check mounts pass "all mounts declared in fstab are present" "$(printf '%s\n' "$declared" | sed '/^$/d' | wc -l | tr -d ' ')"
   fi
-fi
+}
 
-codex_config="$HOME/.codex/config.toml"
-if [[ -r "$codex_config" ]]; then
-  approval="$(top_level_toml "$codex_config" approval_policy)"
-  sandbox="$(top_level_toml "$codex_config" sandbox_mode)"
-  reviewer="$(top_level_toml "$codex_config" approvals_reviewer)"
-  if [[ "$approval" == on-request && "$sandbox" == workspace-write && "$reviewer" =~ ^(auto_review|guardian_subagent)$ ]]; then
-    add_check codex_policy pass "Codex uses automatic review in workspace-write" "$approval/$sandbox/$reviewer"
+# df shows the virtual size of a VDO volume, and writes fail once its physical pool is full.
+check_vdo() {
+  [[ -d "$sys/module/dm_vdo" ]] || { add_check vdo_pool skip "host has no VDO volume" ""; return; }
+  local pools used
+  if ! pools="$(sudo -n lvs --noheadings -o lv_name,data_percent -S segtype=vdo-pool 2>/dev/null | awk 'NF == 2 {print $1 "=" $2}')" ||
+    [[ -z "$pools" ]]; then
+    add_check vdo_pool warn "VDO physical usage is unreadable, run this from a shell with sudo" ""
+    return
+  fi
+  used="$(awk -F= '$2 > max {max = $2} END {print int(max)}' <<<"$pools")"
+  if ((used >= 90)); then
+    add_check vdo_pool fail "VDO pool is nearly out of physical space" "$(join_lines <<<"$pools")"
+  elif ((used >= 80)); then
+    add_check vdo_pool warn "VDO pool has limited physical space" "$(join_lines <<<"$pools")"
   else
-    add_check codex_policy fail "Codex automatic policy is not safely configured" "$approval/$sandbox/$reviewer"
+    add_check vdo_pool pass "VDO pool has physical space" "$(join_lines <<<"$pools")"
   fi
-else
-  add_check codex_policy fail "Codex config is missing" "$codex_config"
-fi
+}
 
-scripts_dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
-# shellcheck source=scripts/check-attribution.sh
-source "$scripts_dir/check-attribution.sh"
-check_attribution
-
-claude_settings="$HOME/.claude/settings.json"
-if [[ -r "$claude_settings" ]] && jq -es 'length == 1 and (.[0] | type == "object")' "$claude_settings" >/dev/null 2>&1; then
-  claude_mode="$(jq -r '.permissions.defaultMode // "missing"' "$claude_settings")"
-  if [[ "$claude_mode" == auto ]]; then
-    add_check claude_policy pass "Claude uses automatic permissions" "$claude_mode"
+check_watchdog() {
+  local states
+  states="$(cat "$sys"/class/watchdog/*/state 2>/dev/null | sort | uniq -c | awk '{print $2 "=" $1}' | join_lines || true)"
+  if [[ -z "$states" ]]; then
+    add_check hardware_watchdog warn "no hardware watchdog device, a hung host stays down" "none"
+  elif [[ ",$states" == *",active="* ]]; then
+    add_check hardware_watchdog pass "hardware watchdog is active" "$states"
   else
-    add_check claude_policy fail "Claude automatic permissions are not configured" "$claude_mode"
+    add_check hardware_watchdog warn "hardware watchdog is not active, a hung host stays down" "$states"
   fi
-  claude_retention="$(jq -r '.cleanupPeriodDays // "missing"' "$claude_settings")"
-  if jq -e '.cleanupPeriodDays | type == "number" and . >= 365' "$claude_settings" >/dev/null; then
-    add_check claude_retention pass "Claude keeps transcripts for at least a year" "$claude_retention"
+}
+
+check_oomd() {
+  local state cgroups
+  if ! state="$(oomctl 2>/dev/null)"; then
+    add_check oomd fail "systemd-oomd is not running" ""
+    return
+  fi
+  cgroups="$(grep -c '^[[:space:]]*Path: ' <<<"$state" || true)"
+  if ((cgroups == 0)); then
+    add_check oomd fail "systemd-oomd runs but monitors no cgroups" "0"
   else
-    add_check claude_retention fail "Claude deletes transcripts too early" "$claude_retention"
+    add_check oomd pass "systemd-oomd monitors cgroups" "$cgroups"
   fi
-else
-  add_check claude_policy fail "Claude settings are missing or invalid" "$claude_settings"
-fi
+}
 
-shared_skills=0
-claude_skills=0
-[[ -d "$HOME/.agents/skills" ]] && shared_skills="$(find "$HOME/.agents/skills" -mindepth 1 -maxdepth 1 -type d | wc -l)"
-[[ -d "$HOME/.claude/skills" ]] && claude_skills="$(find "$HOME/.claude/skills" -mindepth 1 -maxdepth 1 | wc -l)"
-if ((shared_skills == 0 || claude_skills == 0)); then
-  add_check skills warn "agent skills are absent or incomplete" "shared=${shared_skills},claude=${claude_skills}"
-else
-  add_check skills pass "agent skills are installed" "shared=${shared_skills},claude=${claude_skills}"
-fi
-
-oauth_state="unset"
-if command -v zsh >/dev/null 2>&1; then
-  oauth_probe="$(zsh -lic 'if [[ -n ${CLAUDE_CODE_OAUTH_TOKEN:-} ]]; then echo __AGENT_HOST_OAUTH_set__; else echo __AGENT_HOST_OAUTH_unset__; fi' 2>/dev/null || true)"
-  if grep -q '__AGENT_HOST_OAUTH_set__' <<<"$oauth_probe"; then
-    oauth_state="set"
-  elif grep -q '__AGENT_HOST_OAUTH_unset__' <<<"$oauth_probe"; then
-    oauth_state="unset"
+check_oom_kills() {
+  local kernel oomd
+  if [[ -z "$(journalctl -q -o cat -n 1 _TRANSPORT=kernel 2>/dev/null || true)" ]]; then
+    add_check oom_kills warn "the system journal is unreadable" ""
+    return
   fi
-elif [[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; then
-  oauth_state="set"
-fi
-if [[ "$oauth_state" == unset ]]; then
-  add_check claude_oauth_env pass "no shell OAuth token overrides Claude login" "$oauth_state"
-else
-  add_check claude_oauth_env fail "shell OAuth token overrides Claude login" "$oauth_state"
-fi
-
-oauth_process_count=0
-if [[ "$(uname -s)" == Linux ]] && command -v python3 >/dev/null 2>&1; then
-  oauth_process_count="$(python3 - <<'PY'
-from pathlib import Path
-import os
-
-count = 0
-for entry in os.listdir("/proc"):
-    if not entry.isdigit():
-        continue
-    try:
-        environ = Path(f"/proc/{entry}/environ").read_bytes().split(b"\0")
-    except (FileNotFoundError, PermissionError, ProcessLookupError):
-        continue
-    if any(item.startswith(b"CLAUDE_CODE_OAUTH_TOKEN=") for item in environ):
-        count += 1
-print(count)
-PY
-)"
-fi
-if ((oauth_process_count == 0)); then
-  add_check claude_oauth_processes pass "no running process retains a shell OAuth override" "0"
-else
-  add_check claude_oauth_processes fail "running processes retain a shell OAuth override" "$oauth_process_count"
-fi
-
-pw_skip_gc="unset"
-if command -v zsh >/dev/null 2>&1; then
-  zsh_bin="$(command -v zsh)"
-  # shellcheck disable=SC2016  # Expand PLAYWRIGHT_SKIP_BROWSER_GC inside the child zsh.
-  pw_probe="$(env -i HOME="$HOME" USER="${USER:-}" LOGNAME="${LOGNAME:-}" SHELL="$zsh_bin" "$zsh_bin" -c 'printf "%s" "${PLAYWRIGHT_SKIP_BROWSER_GC-}"' 2>/dev/null || true)"
-  [[ -n "$pw_probe" ]] && pw_skip_gc="$pw_probe"
-elif [[ -n "${PLAYWRIGHT_SKIP_BROWSER_GC:-}" ]]; then
-  pw_skip_gc="$PLAYWRIGHT_SKIP_BROWSER_GC"
-fi
-if [[ "$(uname -s)" == Linux ]]; then
-  pw_envd="$HOME/.config/environment.d/90-playwright.conf"
-  pw_envd_state="missing"
-  if [[ -r "$pw_envd" ]]; then
-    if grep -qx 'PLAYWRIGHT_SKIP_BROWSER_GC=1' "$pw_envd"; then
-      pw_envd_state="ok"
-    else
-      pw_envd_state="invalid"
-    fi
-  fi
-  if [[ "$pw_skip_gc" == "1" && "$pw_envd_state" == "ok" ]]; then
-    add_check playwright_gc_guard pass "Playwright browser cache GC is disabled for zsh and systemd user units" "zsh=${pw_skip_gc};envd=${pw_envd_state}"
+  kernel="$(journalctl -q -o cat --since -7d _TRANSPORT=kernel 2>/dev/null | grep -ci 'out of memory: killed' || true)"
+  oomd="$(journalctl -q -o cat --since -7d -u systemd-oomd 2>/dev/null | grep -c '^Killed ' || true)"
+  if ((kernel + oomd > 0)); then
+    add_check oom_kills warn "processes were killed for memory in the last 7 days" "kernel=$kernel,oomd=$oomd"
   else
-    add_check playwright_gc_guard fail "Playwright browser cache GC guard is missing or incomplete" "zsh=${pw_skip_gc};envd=${pw_envd_state}"
+    add_check oom_kills pass "no memory kills in the last 7 days" "0"
   fi
-else
-  if [[ "$pw_skip_gc" == "1" ]]; then
-    add_check playwright_gc_guard pass "Playwright browser cache GC is disabled for zsh" "zsh=${pw_skip_gc};envd=n/a"
-  else
-    add_check playwright_gc_guard fail "Playwright browser cache GC guard is missing or incomplete" "zsh=${pw_skip_gc};envd=n/a"
-  fi
-fi
+}
 
-if [[ "$(uname -s)" == Linux ]]; then
-  xcode_hits=0
-  xcode_processes=0
-  for file in "$codex_config" "$claude_settings"; do
-    [[ -r "$file" ]] || continue
-    if grep -Eiq 'xcodebuildmcp|xcode[_-]?mcp' "$file"; then
-      xcode_hits=$((xcode_hits + 1))
-    fi
+check_pstore() {
+  local records
+  if [[ ! -e "$pstore" ]]; then
+    add_check kernel_crashes pass "no saved kernel crash" "0"
+  elif ! records="$(find "$pstore" -type f 2>/dev/null)"; then
+    add_check kernel_crashes warn "saved kernel crashes are unreadable" "$pstore"
+  elif [[ -n "$records" ]]; then
+    add_check kernel_crashes fail "the kernel crashed and saved a record" "$(wc -l <<<"$records" | tr -d ' ') files in $pstore"
+  else
+    add_check kernel_crashes pass "no saved kernel crash" "0"
+  fi
+}
+
+# --- Tools ---
+
+check_cli_tools() {
+  local tool missing=""
+  for tool in bc curl fd git jq killall make python3 rg shellcheck timeout unzip zip; do
+    command -v "$tool" >/dev/null || missing+="$tool "
   done
-  xcode_processes="$( { pgrep -af 'xcodebuildmcp|xcode[_-]?mcp' 2>/dev/null || true; } | awk '!/agent-host-doctor/ { count++ } END { print count + 0 }')"
-  if ((xcode_hits == 0 && xcode_processes == 0)); then
-    add_check platform_tools pass "no macOS-only Xcode MCP is configured or running" "config_files=0,processes=0"
-  else
-    add_check platform_tools fail "macOS-only Xcode MCP is configured or running on Linux" "config_files=${xcode_hits},processes=${xcode_processes}"
+  if $linux; then
+    command -v magick >/dev/null || command -v convert >/dev/null || missing+="magick "
+    python3 -c 'import PIL' 2>/dev/null || missing+="python3:PIL "
   fi
-fi
+  if [[ -n "$missing" ]]; then
+    add_check cli_tools fail "tools that agents expect are missing" "${missing% }"
+  else
+    add_check cli_tools pass "tools that agents expect are installed" ""
+  fi
+}
 
-instruction_missing=0
-instruction_mismatch=0
-instruction_checked=0
-if [[ -d "$HOME/.t3/worktrees" && -d "$HOME/Developer" ]]; then
-  declare -A canonical_agents=()
-  while IFS= read -r -d '' file; do
-    repo="$(basename "$(dirname "$file")")"
-    canonical_agents["$repo"]="$file"
-  done < <(find "$HOME/Developer" -maxdepth 4 -type f -name AGENTS.md -print0 2>/dev/null)
-  for repo_root in "$HOME/.t3/worktrees"/*; do
-    [[ -d "$repo_root" ]] || continue
-    repo="$(basename "$repo_root")"
-    canonical="${canonical_agents[$repo]:-}"
+check_node_installs() {
+  local dir node installs
+  installs="$(tr ':' '\n' <<<"$PATH" | while IFS= read -r dir; do
+    node="$dir/node"
+    [[ -x "$node" && ! -d "$node" ]] || continue
+    printf '%s %s\n' "$("$node" --version 2>/dev/null || echo broken)" "$node"
+  done)"
+  case "$(awk 'NF {print $1}' <<<"$installs" | sort -u | wc -l | tr -d ' ')" in
+    0) add_check node_installs fail "node is missing" "" ;;
+    1) add_check node_installs pass "one Node version is on PATH" "$(awk 'NR == 1 {print $1}' <<<"$installs")" ;;
+    *) add_check node_installs warn "PATH has several Node versions, so the one that runs depends on its order" "$(join_lines <<<"$installs")" ;;
+  esac
+}
+
+check_versions() {
+  add_check versions pass "agent runtime versions collected" \
+    "codex=$(codex --version 2>/dev/null || echo missing);claude=$(claude --version 2>/dev/null || echo missing);node=$(node --version 2>/dev/null || echo missing);atuin=$(atuin --version 2>/dev/null || echo missing)"
+}
+
+# --- Agent policy ---
+
+check_codex_policy() {
+  local config="$HOME/.codex/config.toml" policy
+  [[ -r "$config" ]] || { add_check codex_policy fail "Codex config is missing" "$config"; return; }
+  policy="$(for key in approval_policy sandbox_mode approvals_reviewer; do
+    sed -nE "s/^${key}[[:space:]]*=[[:space:]]*\"?([^\"]*)\"?[[:space:]]*$/\1/p" "$config" | head -1
+  done | paste -sd/ -)"
+  if [[ "$policy" =~ ^on-request/workspace-write/(auto_review|guardian_subagent)$ ]]; then
+    add_check codex_policy pass "Codex uses automatic review in workspace-write" "$policy"
+  else
+    add_check codex_policy fail "Codex automatic policy is not safely configured" "$policy"
+  fi
+}
+
+probe_commit_hook() (
+  local dir
+  dir="$(mktemp -d)" || return 1
+  trap 'rm -rf "$dir"' EXIT
+  cd "$dir" || return 1
+  git -c core.hooksPath=/dev/null init -q --template= || return 1
+  printf '%s\n\n%s\n' 'Doctor probe' 'Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>' >message
+  "$1" message && [[ "$(cat message)" == 'Doctor probe' ]]
+)
+
+check_git_hook() {
+  # Read system and global config outside the caller's repository. --path expands ~.
+  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
+  local hooks
+  if ! hooks="$(git -C / config --path --get core.hooksPath)" || [[ -z "$hooks" ]]; then
+    add_check git_commit_msg_hook fail "Git core.hooksPath is missing" "unset"
+  elif [[ ! -d "$hooks" || ! -f "$hooks/commit-msg" || ! -x "$hooks/commit-msg" ]]; then
+    add_check git_commit_msg_hook fail "Git commit-msg hook is missing or not executable" "$hooks/commit-msg"
+  elif ! probe_commit_hook "$hooks/commit-msg" >/dev/null 2>&1; then
+    add_check git_commit_msg_hook fail "Git commit-msg hook failed to strip Claude attribution" "$hooks/commit-msg"
+  else
+    add_check git_commit_msg_hook pass "Git commit-msg hook strips Claude attribution" "$hooks/commit-msg"
+  fi
+}
+
+# Managed settings win over the user's, as in Claude Code.
+check_claude_settings() {
+  local user="$HOME/.claude/settings.json" files=() file settings mode retention attribution
+  for file in "$user" "$managed_settings"; do
+    [[ -e "$file" ]] && files+=("$file")
+  done
+  if ((${#files[@]} == 0)) || ! settings="$(jq -es '
+    if length > 0 and all(.[]; type == "object") then reduce .[] as $file ({}; . * $file) else error("invalid") end
+  ' "${files[@]}" 2>/dev/null)"; then
+    add_check claude_settings fail "Claude settings are missing or invalid" "$user"
+    return
+  fi
+
+  attribution="$(jq -c '{attribution,includeCoAuthoredBy}' <<<"$settings")"
+  if jq -e '
+    (.attribution | type == "object" and .commit == "" and .pr == "" and .sessionUrl == false)
+    and (.includeCoAuthoredBy // false) == false
+  ' <<<"$settings" >/dev/null; then
+    add_check claude_attribution pass "Claude attribution is disabled" "$attribution"
+  else
+    add_check claude_attribution fail "Expected empty Claude commit and PR attribution with sessionUrl and co-authorship disabled" "$attribution"
+  fi
+
+  mode="$(jq -r '.permissions.defaultMode // "missing"' <<<"$settings")"
+  if [[ "$mode" == auto ]]; then
+    add_check claude_policy pass "Claude uses automatic permissions" "$mode"
+  else
+    add_check claude_policy fail "Claude automatic permissions are not configured" "$mode"
+  fi
+
+  retention="$(jq -r '.cleanupPeriodDays // "missing"' <<<"$settings")"
+  if jq -e '.cleanupPeriodDays | type == "number" and . >= 365' <<<"$settings" >/dev/null; then
+    add_check claude_retention pass "Claude keeps transcripts for at least a year" "$retention"
+  else
+    add_check claude_retention fail "Claude deletes transcripts too early" "$retention"
+  fi
+}
+
+check_skills() {
+  local shared claude
+  shared="$( { find "$HOME/.agents/skills" -mindepth 1 -maxdepth 1 -type d 2>/dev/null || true; } | wc -l | tr -d ' ')"
+  claude="$( { find "$HOME/.claude/skills" -mindepth 1 -maxdepth 1 2>/dev/null || true; } | wc -l | tr -d ' ')"
+  if ((shared == 0 || claude == 0)); then
+    add_check skills warn "agent skills are absent or incomplete" "shared=${shared},claude=${claude}"
+  else
+    add_check skills pass "agent skills are installed" "shared=${shared},claude=${claude}"
+  fi
+}
+
+check_global_instructions() {
+  local rel missing=""
+  for rel in .codex/AGENTS.md .claude/CLAUDE.md .gemini/GEMINI.md; do
+    [[ -L "$HOME/$rel" && "$HOME/$rel" -ef "$repo/agents/AGENTS.md" ]] || missing+="$HOME/$rel "
+  done
+  if [[ -z "$missing" ]]; then
+    add_check global_instructions pass "global agent instructions symlink to dotfiles" "codex,claude,gemini"
+  else
+    add_check global_instructions fail "global agent instructions are missing or not linked to dotfiles" "${missing% }"
+  fi
+}
+
+check_repo_instructions() {
+  local worktree name canonical checked=0 missing=0 mismatch=0
+  for worktree in "$HOME/.t3/worktrees"/*/*; do
+    [[ -d "$worktree" ]] || continue
+    name="$(basename "$(dirname "$worktree")")"
+    canonical="$(find "$HOME/Developer" -maxdepth 4 -type f -path "*/$name/AGENTS.md" 2>/dev/null | head -1 || true)"
     [[ -n "$canonical" ]] || continue
-    for worktree in "$repo_root"/*; do
-      [[ -d "$worktree" ]] || continue
-      instruction_checked=$((instruction_checked + 1))
-      if [[ ! -f "$worktree/AGENTS.md" ]]; then
-        instruction_missing=$((instruction_missing + 1))
-      elif ! cmp -s "$canonical" "$worktree/AGENTS.md"; then
-        instruction_mismatch=$((instruction_mismatch + 1))
-      fi
-    done
+    checked=$((checked + 1))
+    if [[ ! -f "$worktree/AGENTS.md" ]]; then
+      missing=$((missing + 1))
+    elif ! cmp -s "$canonical" "$worktree/AGENTS.md"; then
+      mismatch=$((mismatch + 1))
+    fi
   done
-fi
-if ((instruction_missing > 0)); then
-  add_check repo_instructions fail "worktree instructions are missing" "checked=${instruction_checked},missing=${instruction_missing},mismatch=${instruction_mismatch}"
-elif ((instruction_mismatch > 0)); then
-  add_check repo_instructions warn "some worktrees have repository-specific instruction differences" "checked=${instruction_checked},missing=${instruction_missing},mismatch=${instruction_mismatch}"
-else
-  add_check repo_instructions pass "repository instructions match active worktrees" "checked=${instruction_checked}"
-fi
-
-dotfiles_agents="$scripts_dir/../agents/AGENTS.md"
-global_instr_missing=()
-for rel in ".codex/AGENTS.md" ".claude/CLAUDE.md" ".gemini/GEMINI.md"; do
-  instr_path="$HOME/$rel"
-  if [[ ! -L "$instr_path" || ! "$instr_path" -ef "$dotfiles_agents" ]]; then
-    # shellcheck disable=SC2088  # Literal ~ prefix for human-readable report.
-    global_instr_missing+=("~/$rel")
+  local actual="checked=${checked},missing=${missing},mismatch=${mismatch}"
+  if ((missing > 0)); then
+    add_check repo_instructions fail "worktree instructions are missing" "$actual"
+  elif ((mismatch > 0)); then
+    add_check repo_instructions warn "some worktrees have repository-specific instruction differences" "$actual"
+  else
+    add_check repo_instructions pass "repository instructions match active worktrees" "$actual"
   fi
-done
-if ((${#global_instr_missing[@]} == 0)); then
-  add_check global_instructions pass "global agent instructions symlink to dotfiles" "codex,claude,gemini"
-else
-  add_check global_instructions fail "global agent instructions are missing or not linked to dotfiles" "$(IFS=,; printf '%s' "${global_instr_missing[*]}")"
-fi
+}
 
-if [[ -r "$HOME/.t3/userdata/state.sqlite" ]] && command -v python3 >/dev/null 2>&1; then
-  t3_modes="$(python3 - "$HOME/.t3/userdata/state.sqlite" <<'PY'
+check_t3_runtime_mode() {
+  local db="$HOME/.t3/userdata/statev2.sqlite" modes
+  if [[ ! -d "$HOME/.t3/userdata" ]]; then
+    add_check t3_runtime_mode skip "T3 is not installed" "$HOME/.t3/userdata"
+  elif ! modes="$(python3 - "$db" 2>/dev/null <<'PY'
 import sqlite3
 import sys
+from pathlib import Path
 
-connection = sqlite3.connect(sys.argv[1])
-rows = connection.execute(
-    "select runtime_mode, count(*) from projection_threads "
-    "where deleted_at is null group by runtime_mode order by runtime_mode"
-).fetchall()
-latest = connection.execute(
-    "select runtime_mode from projection_threads "
-    "where deleted_at is null order by created_at desc limit 1"
-).fetchone()
-counts = ",".join(f"{mode}={count}" for mode, count in rows)
-print(f"latest={latest[0] if latest else 'none'};{counts}")
+connection = sqlite3.connect(f"{Path(sys.argv[1]).as_uri()}?mode=ro", uri=True)
+threads = "from orchestration_v2_projection_threads where deleted_at is null"
+latest = connection.execute(f"select runtime_mode {threads} order by created_at desc limit 1").fetchone()
+rows = connection.execute(f"select runtime_mode, count(*) {threads} group by 1 order by 1").fetchall()
+print(f"latest={latest[0] if latest else 'none'};" + ",".join(f"{mode}={count}" for mode, count in rows))
+PY
+  )"; then
+    add_check t3_runtime_mode warn "the T3 database is missing or has an unknown schema" "$db"
+  elif [[ "$modes" == "latest=none;" ]]; then
+    add_check t3_runtime_mode skip "T3 has no threads" "$modes"
+  elif [[ "$modes" == latest=auto\;* ]]; then
+    add_check t3_runtime_mode pass "newest T3 session uses auto" "$modes"
+  else
+    add_check t3_runtime_mode warn "newest T3 session does not use auto" "$modes"
+  fi
+}
+
+check_platform_tools() {
+  local files processes
+  files="$( { grep -Eil 'xcodebuildmcp|xcode[_-]?mcp' "$HOME/.codex/config.toml" "$HOME/.claude/settings.json" 2>/dev/null || true; } | wc -l | tr -d ' ')"
+  # The command itself, not an agent whose prompt mentions it, so pgrep -f does not fit.
+  # shellcheck disable=SC2009
+  processes="$(ps -eo args= | grep -Eic '^([^ ]*(node|npm exec|npx|bunx?) (-[^ ]+ )*)?[^ ]*(xcodebuildmcp|xcode[_-]?mcp)' || true)"
+  if ((files == 0 && processes == 0)); then
+    add_check platform_tools pass "no macOS-only Xcode MCP is configured or running" "config_files=0,processes=0"
+  else
+    add_check platform_tools fail "macOS-only Xcode MCP is configured or running on Linux" "config_files=${files},processes=${processes}"
+  fi
+}
+
+check_user_services() {
+  local failed
+  if ! failed="$(systemctl --user --failed --no-legend --plain 2>/dev/null)"; then
+    add_check user_services warn "the user service manager is unreachable" ""
+  elif [[ -n "$failed" ]]; then
+    add_check user_services warn "user services have failures" "$(awk '{print $1}' <<<"$failed" | join_lines)"
+  else
+    add_check user_services pass "no failed user services" "0"
+  fi
+}
+
+# --- Environment ---
+
+# Each belongs to one command that reads its own file. In a shell or a service, every agent
+# and everything it runs inherits it, and the OAuth token also overrides the Claude login.
+leaky_vars="NPM_TOKEN ROUSE_TOKEN CLAUDE_CODE_OAUTH_TOKEN"
+
+# Prints facts about a fresh shell started with the given zsh options, never a value.
+probe_zsh() {
+  local zsh_bin
+  zsh_bin="$(command -v zsh)" || return 0
+  # shellcheck disable=SC2016  # Expand in the child zsh.
+  env -i HOME="$HOME" USER="${USER:-}" LOGNAME="${LOGNAME:-}" SHELL="$zsh_bin" TERM=dumb \
+    PATH=/usr/bin:/bin:/run/current-system/sw/bin CLAUDECODE=1 "$zsh_bin" "$1" '
+      for name in '"$leaky_vars"'; do [[ -n "${(P)name-}" ]] && print -r "leak:$name"; done
+      print -r "playwright:${PLAYWRIGHT_SKIP_BROWSER_GC-}"
+      print -r "aliases:${(j:,:)${(k)aliases}}"
+      print -r "probe:done"
+    ' </dev/null 2>/dev/null || true
+}
+
+check_shell_env() {
+  local plain login user_env="" leaks sources playwright aliases
+  plain="$(probe_zsh -c)"
+  login="$(probe_zsh -lic)"
+  if [[ "$plain" != *probe:done* || "$login" != *probe:done* ]]; then
+    add_check secret_env_shell warn "zsh does not start, so its environment is unchecked" ""
+    return
+  fi
+
+  leaks="$(printf '%s\n%s\n' "$plain" "$login" | sed -n 's/^leak://p' | sort -u | join_lines)"
+  if [[ -z "$leaks" ]]; then
+    add_check secret_env_shell pass "new shells hold no token that belongs to one command" ""
+  else
+    # Name the untracked files that could set it.
+    sources="$(cd "$HOME" && grep -lE "(^|[[:space:]])(${leaky_vars// /|})=" \
+      .zshenv .zprofile .zprofile.local .zshrc .zshrc.local .api_keys .config/secrets/api.env 2>/dev/null | join_lines || true)"
+    add_check secret_env_shell fail "new shells export a token to every agent" "${leaks} from ${sources:-an unknown file}"
+  fi
+
+  playwright="$(sed -n 's/^playwright://p' <<<"$plain")"
+  $linux && user_env="$(systemctl --user show-environment 2>/dev/null || true)"
+  if [[ "$playwright" == 1 ]] && { ! $linux || grep -qx 'PLAYWRIGHT_SKIP_BROWSER_GC=1' <<<"$user_env"; }; then
+    add_check playwright_gc_guard pass "Playwright browser cache GC is disabled for shells and user services" ""
+  else
+    add_check playwright_gc_guard fail "Playwright browser cache GC guard is missing or incomplete" "zsh=${playwright:-unset}"
+  fi
+
+  if [[ ! -e "$HOME/.zshrc" ]]; then
+    add_check agent_shell skip "host has no personal zshrc" ""
+    return
+  fi
+  aliases="$(sed -n 's/^aliases://p' <<<"$login")"
+  if [[ -z "$aliases" ]]; then
+    add_check agent_shell pass "agent shells have no personal aliases" ""
+  else
+    add_check agent_shell fail "personal aliases replace standard commands in agent shells" "$aliases"
+  fi
+}
+
+# The rouse launcher gives its own process the token, which is where it belongs.
+check_process_env() {
+  local leaks
+  leaks="$(python3 - "$proc" "$leaky_vars" <<'PY'
+import sys
+from collections import Counter
+from pathlib import Path
+
+names = sys.argv[2].split()
+counts = Counter()
+for entry in Path(sys.argv[1]).iterdir():
+    if not entry.name.isdigit():
+        continue
+    try:
+        environ = (entry / "environ").read_bytes().split(b"\0")
+        command = (entry / "comm").read_text().strip()
+    except OSError:
+        continue
+    for item in environ:
+        name, _, value = item.partition(b"=")
+        if value and name.decode("utf-8", "replace") in names and (name, command) != (b"ROUSE_TOKEN", "rouse"):
+            counts[name.decode(), command] += 1
+print(",".join(f"{name}:{command}={count}" for (name, command), count in sorted(counts.items())))
 PY
 )"
-  if [[ "$t3_modes" == latest=auto\;* ]]; then
-    add_check t3_runtime_mode pass "newest T3 session uses auto" "$t3_modes"
+  if [[ -z "$leaks" ]]; then
+    add_check secret_env_processes pass "no running process inherited a token that belongs to one command" "0"
   else
-    add_check t3_runtime_mode warn "newest T3 session does not use auto" "$t3_modes"
+    add_check secret_env_processes fail "running processes inherited a token, restart them after removing it" "$leaks"
   fi
-fi
+}
 
-failed_units=0
-if command -v systemctl >/dev/null 2>&1; then
-  failed_units="$(systemctl --user --failed --no-legend 2>/dev/null | sed '/^[[:space:]]*$/d' | wc -l)"
-fi
-if ((failed_units == 0)); then
-  add_check user_services pass "no failed user services" "0"
-else
-  add_check user_services warn "user services have failures" "$failed_units"
-fi
+check_secret_argv() {
+  local count
+  count="$(ps -eo args= | awk '
+    /agent-host-doctor/ { next }
+    { line = tolower($0) }
+    # An absolute path names a file that holds the secret, such as --token /run/x.token.
+    line ~ /(^|[[:space:]])(--?(token|api[-_]?key|password|secret)(=|[[:space:]]+)[^\/[:space:]])/ { count++; next }
+    line ~ /(^|[[:space:]])([a-z0-9_]*(token|api_key|password|secret))=[^[:space:]]+/ { count++ }
+    END { print count + 0 }
+  ')"
+  if ((count == 0)); then
+    add_check secret_argv pass "no obvious secrets appear in process arguments" "0"
+  else
+    add_check secret_argv fail "possible secrets appear in process arguments" "$count"
+  fi
+}
 
-secret_argv_count="$(ps -eo args= | awk '
-  BEGIN { IGNORECASE=1; count=0 }
-  /agent-host-doctor/ { next }
-  # An absolute path names a file that holds the secret, such as --token /run/x.token.
-  /(^|[[:space:]])(--?(token|api[-_]?key|password|secret)(=|[[:space:]]+)[^/[:space:]])/ { count++ }
-  /(^|[[:space:]])([A-Z0-9_]*(TOKEN|API_KEY|PASSWORD|SECRET))=[^[:space:]]+/ { count++ }
-  END { print count }
-')"
-if ((secret_argv_count == 0)); then
-  add_check secret_argv pass "no obvious secrets appear in process arguments" "0"
-else
-  add_check secret_argv fail "possible secrets appear in process arguments" "$secret_argv_count"
+# --- Logins ---
+
+check_agent_github() {
+  local token_file="${OP_SERVICE_ACCOUNT_TOKEN_FILE:-$HOME/.config/agent-auth/op-service-account-token}"
+  local config="${AGENT_AUTH_CONFIG:-$HOME/.config/agent-auth/config.json}"
+  local expected probe mode vaults token repos
+  if [[ ! -e "$config" ]]; then
+    add_check agent_auth skip "host has no 1Password and GitHub App login" "$config"
+    return
+  fi
+  if ! expected="$(jq -er '.onePasswordVault' "$config" 2>/dev/null)" ||
+    ! probe="${AGENT_AUTH_PROBE_REPO:-$(jq -er '.privateProbeRepository' "$config" 2>/dev/null)}" || [[ -z "$probe" ]]; then
+    add_check agent_auth fail "agent auth config is invalid" "$config"
+    return
+  fi
+
+  mode="$(stat -c %a "$token_file" 2>/dev/null || stat -f %Lp "$token_file" 2>/dev/null || echo missing)"
+  if [[ "$mode" == 600 ]]; then
+    add_check onepassword_token pass "1Password token is private" "$mode"
+  else
+    add_check onepassword_token fail "1Password token is missing or readable by others" "$mode"
+  fi
+
+  vaults="$(op vault list --format json 2>/dev/null | jq -r 'map(.name) | sort | join(",")' 2>/dev/null || true)"
+  if [[ "$vaults" == "$expected" ]]; then
+    add_check onepassword_vaults pass "1Password reaches only the agent vault" "$vaults"
+  else
+    add_check onepassword_vaults fail "1Password does not reach exactly the agent vault" "${vaults:-unavailable}"
+  fi
+
+  token="$(github-app-token 2>/dev/null || true)"
+  repos="$(gh api /installation/repositories --jq .total_count 2>/dev/null || true)"
+  if [[ "$token" != ghs_* ]]; then
+    add_check github_app fail "GitHub App token is unavailable or has an unexpected format" ""
+  elif [[ ! "$repos" =~ ^[0-9]+$ ]]; then
+    add_check github_app fail "GitHub App cannot list its repositories" ""
+  elif ! git ls-remote --exit-code "https://github.com/$probe.git" HEAD >/dev/null 2>&1; then
+    add_check github_app fail "GitHub App cannot clone a private repository" "$probe"
+  else
+    add_check github_app pass "GitHub App reaches private repositories" "$repos"
+  fi
+}
+
+# Prints "direct", "ok" or the problem. A cliproxy profile has no native login, so
+# `codex login status` fails there and the proxy key is what matters.
+codex_proxy_state() {
+  local candidate
+  # tomllib needs Python 3.11+. macOS ships Python 3.9.
+  for candidate in python3 /opt/homebrew/bin/python3 /usr/local/bin/python3 \
+    "$(uv python find '>=3.11' 2>/dev/null || true)"; do
+    if [[ -n "$candidate" ]] && "$candidate" -c 'import tomllib' >/dev/null 2>&1; then
+      "$candidate" - <<'PY'
+import os
+import stat
+import tomllib
+from pathlib import Path
+
+
+def state() -> str:
+    home = os.environ.get("CODEX_HOME", "").strip() or Path.home() / ".codex"
+    try:
+        config = tomllib.loads((Path(home) / "config.toml").read_text("utf-8"))
+    except FileNotFoundError:
+        return "direct"
+    except (OSError, ValueError):
+        return "bad_config"  # The parser message can quote file content.
+    if config.get("model_provider") != "cliproxy":
+        return "direct"
+    auth = config.get("model_providers", {}).get("cliproxy", {}).get("auth", {})
+    args = auth.get("args", [])
+    if auth.get("command") != "cat" or len(args) != 1 or not os.path.isabs(args[0]):
+        return "cliproxy_key_not_configured"
+    key = Path(args[0])
+    try:
+        info = key.stat()
+        if not stat.S_ISREG(info.st_mode):
+            return "cliproxy_key_not_a_file"
+        if stat.S_IMODE(info.st_mode) & 0o077:
+            return f"cliproxy_key_bad_mode:{stat.S_IMODE(info.st_mode):o}"
+        return "ok" if key.read_bytes().strip() else "cliproxy_key_empty"
+    except FileNotFoundError:
+        return "cliproxy_key_missing"
+    except OSError:
+        return "cliproxy_key_unreadable"
+
+
+print(state())
+PY
+      return
+    fi
+  done
+  echo "WARN: no Python 3.11+ found; assuming Codex does not use cliproxy" >&2
+  echo direct
+}
+
+check_codex_auth() {
+  local state
+  state="$(codex_proxy_state)"
+  if [[ "$state" == ok ]]; then
+    add_check codex_auth pass "Codex has its cliproxy key" "cliproxy"
+  elif [[ "$state" != direct ]]; then
+    add_check codex_auth fail "Codex cannot use its cliproxy key" "$state"
+  elif [[ "$(codex login status 2>&1)" == *"Logged in"* ]]; then
+    add_check codex_auth pass "Codex is logged in" "direct"
+  else
+    add_check codex_auth fail "Codex is not logged in" "direct"
+  fi
+}
+
+check_claude_auth() {
+  if claude auth status 2>/dev/null | jq -e '.loggedIn == true' >/dev/null 2>&1; then
+    add_check claude_auth pass "Claude is logged in" ""
+  else
+    add_check claude_auth fail "Claude is not logged in" ""
+  fi
+}
+
+check_root_disk
+check_t3_storage
+if $linux; then
+  check_mounts
+  check_vdo
+  check_watchdog
+  check_oomd
+  check_oom_kills
+  check_pstore
+  check_platform_tools
+  check_user_services
+  check_process_env
 fi
+check_cli_tools
+check_node_installs
+check_versions
+check_codex_policy
+check_claude_settings
+check_git_hook
+check_skills
+check_global_instructions
+check_repo_instructions
+check_t3_runtime_mode
+check_shell_env
+check_secret_argv
+check_agent_github
+check_codex_auth
+check_claude_auth
 
-codex_version="$(codex --version 2>/dev/null || echo missing)"
-claude_version="$(claude --version 2>/dev/null || echo missing)"
-node_version="$(node --version 2>/dev/null || echo missing)"
-atuin_version="$(atuin --version 2>/dev/null || echo missing)"
-add_check versions pass "agent runtime versions collected" "codex=${codex_version};claude=${claude_version};node=${node_version};atuin=${atuin_version}"
-
-checks_json="$(printf '%s\n' "${checks[@]}" | jq -s .)"
-report="$(jq -cn \
-  --argjson ok "$([[ $failures -eq 0 ]] && echo true || echo false)" \
+report="$(printf '%s\n' "${checks[@]}" | jq -s \
   --arg host "$(hostname)" \
-  --arg generated_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  --argjson failures "$failures" \
-  --argjson warnings "$warnings" \
-  --argjson checks "$checks_json" \
-  '{ok:$ok,host:$host,generated_at:$generated_at,failures:$failures,warnings:$warnings,checks:$checks}')"
+  --arg generated_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+  def count($status): map(select(.status == $status)) | length;
+  {ok:(count("fail") == 0),host:$host,generated_at:$generated_at,failures:count("fail"),warnings:count("warn"),checks:.}')"
 
 if [[ "$format" == json ]]; then
-  jq . <<<"$report"
+  printf '%s\n' "$report"
 else
-  jq -r '.checks[] | "\(.status | ascii_upcase)\t\(.id)\t\(.summary)\t\(.actual)"' <<<"$report"
-  jq -r '"result\tok=\(.ok) failures=\(.failures) warnings=\(.warnings)"' <<<"$report"
+  jq -r '(.checks[] | "\(.status | ascii_upcase)\t\(.id)\t\(.summary)\t\(.actual)"),
+    "result\tok=\(.ok) failures=\(.failures) warnings=\(.warnings)"' <<<"$report"
 fi
 
-((failures == 0))
+jq -e .ok <<<"$report" >/dev/null

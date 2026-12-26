@@ -20,14 +20,6 @@ fail() {
   failures=$((failures + 1))
 }
 
-add_check() {
-  "$2" "$1: $3 ($4)"
-}
-
-# shellcheck source=scripts/check-attribution.sh
-source "$DOTFILES_DIR/scripts/check-attribution.sh"
-check_attribution
-
 check_symlink_into_repo() {
   local path="$1"
   local label="$2"
@@ -93,14 +85,6 @@ else
   fail "npm resolves via Vite+"
 fi
 
-# shellcheck disable=SC2016  # Expand in the child zsh.
-pw_skip_gc="$(env -i HOME="$HOME" USER="${USER:-}" LOGNAME="${LOGNAME:-}" SHELL=/bin/zsh /bin/zsh -c 'printf "%s" "${PLAYWRIGHT_SKIP_BROWSER_GC-}"' 2>/dev/null || true)"
-if [[ "$pw_skip_gc" == "1" ]]; then
-  pass "PLAYWRIGHT_SKIP_BROWSER_GC=1 in non-interactive zsh"
-else
-  fail "PLAYWRIGHT_SKIP_BROWSER_GC=1 in non-interactive zsh"
-fi
-
 check_symlink_into_repo "$HOME/.zshrc" "~/.zshrc"
 check_symlink_into_repo "$HOME/.zprofile" "~/.zprofile"
 check_symlink_into_repo "$HOME/.zshenv" "~/.zshenv"
@@ -113,20 +97,11 @@ check_symlink_into_repo "$HOME/.config/topgrade.toml" "~/.config/topgrade.toml"
 check_symlink_into_repo "$HOME/.config/uv/uv.toml" "~/.config/uv/uv.toml"
 check_symlink_into_repo "$HOME/.config/atuin/config.toml" '~/.config/atuin/config.toml'
 check_symlink_into_repo "$HOME/.config/atuin/themes/github-dark.toml" '~/.config/atuin/themes/github-dark.toml'
-check_symlink_into_repo "$HOME/.codex/AGENTS.md" '~/.codex/AGENTS.md'
-check_symlink_into_repo "$HOME/.claude/CLAUDE.md" '~/.claude/CLAUDE.md'
-check_symlink_into_repo "$HOME/.gemini/GEMINI.md" '~/.gemini/GEMINI.md'
 
 if "$DOTFILES_DIR/scripts/validate-instructions.sh" "$DOTFILES_DIR" >/dev/null 2>&1; then
   pass "managed instruction files free of conflict markers"
 else
   fail "managed instruction files contain conflict markers or unmerged entries"
-fi
-
-if "$DOTFILES_DIR/scripts/check-listing-aliases.sh"; then
-  pass "ls works in agent shells"
-else
-  fail "ls works in agent shells"
 fi
 
 if [[ -e "$HOME/.zprofile.local" ]]; then
@@ -152,6 +127,12 @@ for config in default.conf.yaml mac.conf.yaml apps.conf.yaml; do
     fail "$config present"
   fi
 done
+
+if "$DOTFILES_DIR/scripts/agent-host-doctor"; then
+  pass "agent-host-doctor"
+else
+  fail "agent-host-doctor"
+fi
 
 if [[ $failures -gt 0 ]]; then
   exit 1

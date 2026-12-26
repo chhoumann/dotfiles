@@ -194,13 +194,6 @@ setopt hist_save_no_dups
 setopt hist_ignore_dups
 setopt hist_find_no_dups
 
-# Coding agents (Claude Code, Codex) run commands through a snapshot of this shell.
-# They get no eza aliases: without a path, eza reads names from stdin unless stdin is a
-# terminal, so a plain `ls` would hang on an open pipe or print nothing.
-if [[ -n "${CLAUDECODE-}" || -n "${CODEX_MANAGED_BY_NPM-}" || -n "${CODEX_MANAGED_BY_BUN-}" ]]; then
-  _agent_shell=1
-fi
-
 # -- Completion styling --
 zstyle ':completion:*' matcher-list 'm:{a-z}={A-Za-z}'
 zstyle ':completion:*' list-colors "${(s.:.)LS_COLORS}"
@@ -219,7 +212,7 @@ fi
 alias lg=lazygit
 [[ -x "$HOME/.fly/bin/flyctl" ]] && alias fly="$HOME/.fly/bin/flyctl"
 
-if [[ -z "${_agent_shell-}" ]] && command -v eza >/dev/null 2>&1; then
+if command -v eza >/dev/null 2>&1; then
     alias ls='eza --icons --git --group-directories-first'
     alias l='eza -al --icons --git --group-directories-first'
     alias ll='eza -al --icons --git --group-directories-first --header'
@@ -309,27 +302,27 @@ zc() {
 const { existsSync } = require("node:fs");
 const { DatabaseSync } = require("node:sqlite");
 
-const db = new DatabaseSync("/home/christian/.t3/userdata/state.sqlite", {
+const db = new DatabaseSync("/home/christian/.t3/userdata/statev2.sqlite", {
   readOnly: true,
 });
 const worktrees = db.prepare(`
   WITH recent AS (
     SELECT
-      t.worktree_path,
+      t.payload_json ->> '$.worktreePath' AS worktree_path,
       p.title AS project,
       t.title,
-      t.branch,
-      COALESCE(t.latest_user_message_at, t.created_at) AS activity_at,
+      t.payload_json ->> '$.branch' AS branch,
+      t.updated_at AS activity_at,
       ROW_NUMBER() OVER (
-        PARTITION BY t.worktree_path
-        ORDER BY COALESCE(t.latest_user_message_at, t.created_at) DESC
+        PARTITION BY t.payload_json ->> '$.worktreePath'
+        ORDER BY t.updated_at DESC
       ) AS recency
-    FROM projection_threads t
+    FROM orchestration_v2_projection_threads t
     JOIN projection_projects p ON p.project_id = t.project_id
-    WHERE t.worktree_path IS NOT NULL
+    WHERE t.payload_json ->> '$.worktreePath' IS NOT NULL
       AND t.deleted_at IS NULL
       AND t.archived_at IS NULL
-      AND unixepoch(COALESCE(t.latest_user_message_at, t.created_at)) >= unixepoch('now', '-1 day')
+      AND unixepoch(t.updated_at) >= unixepoch('now', '-1 day')
   )
   SELECT worktree_path, project, title, branch
   FROM recent
@@ -454,7 +447,7 @@ fi
 # each new prompt; zshexit restores the terminal default on shell exit so we
 # don't leave a beam behind. Uses add-zle-hook-widget so we coexist with
 # starship's own zle hooks instead of clobbering them.
-if [[ -o interactive ]]; then
+if [[ -o interactive && -t 1 ]]; then
   autoload -Uz add-zle-hook-widget add-zsh-hook
 
   _cursor_keymap_select() {
@@ -683,8 +676,13 @@ _dotfiles_load_op_service_account_token() {
 typeset -ag preexec_functions
 preexec_functions=("${(@)preexec_functions:#_dotfiles_load_op_service_account_token}" _dotfiles_load_op_service_account_token)
 
-# Agents write bash: split words and pass unmatched globs through like bash, and turn off
-# `=cmd` expansion (`echo ====` errors in zsh). Set last, because this file is written for zsh.
-if [[ -n "${_agent_shell-}" ]]; then
+# Coding agents run commands through a snapshot of this shell, which has their marker or no
+# terminal. They expect plain bash with standard tools: drop every alias (eza as `ls` hangs on
+# an open pipe, fd is not `find`), split words and pass unmatched globs through like bash, and
+# turn off `=cmd` expansion (`echo ====` errors in zsh). Keep last, so that nothing above or in
+# ~/.zshrc.local can add an alias back.
+if [[ -n "${CLAUDECODE-}${CODEX_MANAGED_BY_NPM-}${CODEX_MANAGED_BY_BUN-}" || ( ! -t 0 && ! -t 1 ) ]]; then
+  unalias -m '*'
+  unalias -s -m '*'
   setopt sh_word_split no_nomatch no_equals
 fi

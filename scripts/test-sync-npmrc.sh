@@ -44,9 +44,10 @@ check "link target is untouched" cmp "$home/tracked.before" "$home/tracked"
 check "settings behind the link survive" is_policy_plus $'fund=false\n'
 
 new_home existing
-printf 'min-release-age=1\nmin-release-age-exclude[]=old\n%s\nfund=false\n' "$login" >"$home/.npmrc"
+printf 'min-release-age=1\nmin-release-age-exclude[]=old\n%s\n%s\nfund=false\n' \
+  '//registry.npmjs.org/:_authToken=${NPM_TOKEN}' "$login" >"$home/.npmrc"
 check "existing home syncs" run
-check "stale policy goes, login and local settings stay" is_policy_plus "$login"$'\nfund=false\n'
+check "stale policy and NPM_TOKEN login go, own login and local settings stay" is_policy_plus "$login"$'\nfund=false\n'
 cp "$home/.npmrc" "$home/first"
 check "second sync succeeds" run
 check "second sync changes nothing" cmp "$home/first" "$home/.npmrc"
