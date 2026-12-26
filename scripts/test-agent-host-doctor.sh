@@ -132,6 +132,22 @@ if [[ "$section" == host && "$(uname -s)" == Linux ]]; then
 
   echo /dev/root >"$root/volume"
   expect "T3 on the only volume is fine" "t3_storage=pass:/dev/root"
+  stub df <<<"[ \"\$2\" != /data ] || exit 1; printf 'h\n/dev/root 1 1 1 34%% /\n'"
+  expect "a host without /data gets a report" "t3_storage=pass:/dev/root" claude_auth=pass
+  stub findmnt <<<"case \"\$*\" in *--fstab*) exit 1 ;; *) cat '$root/mounted' ;; esac"
+  expect "an fstab without entries gets a report" mounts=pass:0 claude_auth=pass
+  stub findmnt <<<'exit 1'
+  expect "unreadable mounts warn" mounts=warn
+  stub findmnt <<<"case \"\$*\" in *--fstab*) cat '$root/fstab' ;; *) cat '$root/mounted' ;; esac"
+  stub df <<<'exit 1'
+  status=0
+  "$repo/scripts/agent-host-doctor" >"$root/report" 2>&1 || status=$?
+  if ((status == 2)) && [[ "$(cat "$root/report")" == "agent-host-doctor stopped after 0 checks, without a report" ]]; then
+    echo "PASS a doctor that dies halfway says so"
+  else
+    echo "FAIL a doctor that dies halfway says so: exit=$status $(cat "$root/report")"
+    failures=$((failures + 1))
+  fi
   stub df <<<"case \"\$2\" in /data) d=/dev/data ;; *) d=/dev/root ;; esac; printf 'h\n%s 1 1 1 91%% /\n' \"\$d\""
   echo /data/home >>"$root/fstab"
   mkdir -p "$AGENT_HOST_DOCTOR_SYS/module/dm_vdo"
@@ -186,6 +202,10 @@ if [[ "$section" == host && "$(uname -s)" == Linux ]]; then
   expect "tokens in agent processes" \
     "secret_env_processes=fail:CLAUDE_CODE_OAUTH_TOKEN:node=1,NPM_TOKEN:claude=2,ROUSE_TOKEN:codex=1"
 
+  # The kernel cuts comm at 15 bytes, here inside a two-byte character.
+  process 16 $'fourteen-bytes\xc3' NPM_TOKEN=fixture-value
+  expect "a process name that is not UTF-8" "secret_env_processes=fail:*NPM_TOKEN:fourteen-bytes\\\\xc3=1*"
+
   stub systemctl <<<'exit 1'
   expect "no user service manager" user_services=warn playwright_gc_guard=fail
 fi
@@ -209,7 +229,7 @@ if [[ "$section" == policy ]]; then
   echo 'alias cat=bat' >"$HOME/.zshrc"
   expect "an alias in agent shells" "agent_shell=fail:*cat*"
   stub zsh <<<'exit 1'
-  expect "zsh does not start" secret_env_shell=warn
+  expect "zsh does not start" secret_env_shell=warn playwright_gc_guard=skip agent_shell=skip
 
   # --- Process arguments ---
 
@@ -300,7 +320,19 @@ if [[ "$section" == logins ]]; then
   expect "an invalid profile is not echoed" codex_auth=fail:bad_config
 
   auth="$HOME/.config/agent-auth"
+  stub gh <<<'[ "$*" = "auth token" ]'
+  expect "no GitHub App tools" agent_auth=skip
+  mkdir -p "$HOME/.local/bin"
+  touch "$HOME/.local/bin/github-app-token"
+  expect "App tools next to a stored gh login" agent_auth=skip
+  stub gh <<<'exit 1'
+  expect "App tools without config or gh login" agent_auth=fail
+  stub gh <<<'exit 0' # A stored login must not hide that a host lost its App config.
+  mkdir -p "$HOME/.cache/agent-auth"
+  expect "lost config after the App has worked" agent_auth=fail
+  rm -r "$HOME/.cache/agent-auth"
   mkdir "$auth"
+  expect "lost config in an existing directory" agent_auth=fail
   echo '{"onePasswordVault":"Agents","privateProbeRepository":"example/probe"}' >"$auth/config.json"
   stub op <<<'echo "[{\"name\":\"Agents\"}]"'
   stub github-app-token <<<'echo ghs_fake'

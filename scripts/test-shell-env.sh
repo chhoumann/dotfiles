@@ -51,9 +51,12 @@ is "the constants are exported" "1 false true auto vim" "$(tail -n 1 <<<"$from_z
 is "bashrc matches zshenv before its interactive check" "$from_zsh" "$("${clean[@]}" bash -c ". ~/.bashrc; $show" </dev/null)"
 is "BASH_ENV matches zshenv" "$from_zsh" "$("${clean[@]}" BASH_ENV="$repo/shell/env.sh" bash -uc "$show" </dev/null)"
 is "personal bins move to the front once, pnpm's leaves" "$home/.local/bin:$home/.cargo/bin:/a:/b" \
-  "$(env -i HOME="$home" PATH="/a:$home/.cargo/bin:$home/.local/share/pnpm:/b:$home/.local/bin:$home/.cargo/bin" \
+  "$(env -i HOMEBREW_PREFIX=/none HOME="$home" PATH="/a:$home/.cargo/bin:$home/.local/share/pnpm:/b:$home/.local/bin:$home/.cargo/bin" \
     "$(command -v bash)" --norc -c '. "$1/shell/env.sh"; echo "$PATH"' _ "$repo" </dev/null |
     sed -E 's#(:/usr/local/bin|:/usr/sbin|:/sbin)*$##')"
+pnpm_last='HOMEBREW_PREFIX=/none HOME=$HOME/none; PATH=/a:/b:$HOME/.local/share/pnpm; . "$0"; echo "${PATH%%:/usr*}"'
+is "zsh drops pnpm's bin as the last entry" "/a:/b" "$("${clean[@]}" "$zsh_bin" -fc "$pnpm_last" "$repo/zshenv" </dev/null)"
+is "bash drops pnpm's bin as the last entry" "/a:/b" "$("${clean[@]}" bash --norc -c "$pnpm_last" "$repo/shell/env.sh" </dev/null)"
 for dir in /usr/sbin /sbin; do
   [[ -d "$dir" ]] || continue
   is "$dir is on PATH" yes "$([[ ":$(head -n 1 <<<"$from_zsh"):" == *":$dir:"* ]] && echo yes || echo no)"

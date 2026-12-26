@@ -30,13 +30,17 @@ pstore="${AGENT_HOST_DOCTOR_PSTORE:-/var/lib/systemd/pstore}"
 managed_settings="${AGENT_HOST_DOCTOR_MANAGED_SETTINGS:-/etc/claude-code/managed-settings.json}"
 
 checks=()
+report=""
+# Exit 1 means that a check failed, so a doctor that dies halfway must not look like that.
+trap '[[ -n "$report" ]] || { echo "agent-host-doctor stopped after ${#checks[@]} checks, without a report" >&2; exit 2; }' EXIT
 
 add_check() {
   checks+=("$(jq -cn --arg id "$1" --arg status "$2" --arg summary "$3" --arg actual "${4:-}" \
     '{id:$id,status:$status,summary:$summary,actual:$actual}')")
 }
 
-device_of() { df -P "$1" 2>/dev/null | awk 'NR == 2 {print $1}'; }
+# Prints nothing for a path that does not exist.
+device_of() { { df -P "$1" 2>/dev/null || true; } | awk 'NR == 2 {print $1}'; }
 
 join_lines() { paste -sd, -; }
 
@@ -72,8 +76,13 @@ check_t3_storage() {
 
 check_mounts() {
   local declared mounted missing
-  declared="$(findmnt -rn --fstab -o TARGET,OPTIONS | awk '$1 ~ /^\// && $2 !~ /(^|,)noauto(,|$)/ {print $1}' | sort -u)"
-  mounted="$(findmnt -rn -o TARGET | sort -u)"
+  mounted="$( { findmnt -rn -o TARGET || true; } | sort -u)"
+  if [[ -z "$mounted" ]]; then
+    add_check mounts warn "mounts are unreadable" ""
+    return
+  fi
+  # findmnt exits 1 when fstab has no entries.
+  declared="$( { findmnt -rn --fstab -o TARGET,OPTIONS || true; } | awk '$1 ~ /^\// && $2 !~ /(^|,)noauto(,|$)/ {print $1}' | sort -u)"
   missing="$(comm -23 <(printf '%s\n' "$declared") <(printf '%s\n' "$mounted") | sed '/^$/d' | join_lines)"
   if [[ -n "$missing" ]]; then
     add_check mounts fail "mounts declared in fstab are missing" "$missing"
@@ -393,6 +402,8 @@ check_shell_env() {
   login="$(probe_zsh -lic)"
   if [[ "$plain" != *probe:done* || "$login" != *probe:done* ]]; then
     add_check secret_env_shell warn "zsh does not start, so its environment is unchecked" ""
+    add_check playwright_gc_guard skip "zsh does not start" ""
+    add_check agent_shell skip "zsh does not start" ""
     return
   fi
 
@@ -441,7 +452,7 @@ for entry in Path(sys.argv[1]).iterdir():
         continue
     try:
         environ = (entry / "environ").read_bytes().split(b"\0")
-        command = (entry / "comm").read_text().strip()
+        command = (entry / "comm").read_text("utf-8", "backslashreplace").strip()  # The kernel cuts it at 15 bytes.
     except OSError:
         continue
     for item in environ:
@@ -482,7 +493,16 @@ check_agent_github() {
   local config="${AGENT_AUTH_CONFIG:-$HOME/.config/agent-auth/config.json}"
   local expected probe mode vaults token repos
   if [[ ! -e "$config" ]]; then
-    add_check agent_auth skip "host has no 1Password and GitHub App login" "$config"
+    # The cache is where github-app-token keeps the last token, so the App has worked here.
+    if [[ -d "$(dirname "$config")" || -d "$HOME/.cache/agent-auth" ]]; then
+      add_check agent_auth fail "agent auth config is missing on a host that uses the GitHub App" "$config"
+    elif [[ ! -e "$HOME/.local/bin/github-app-token" ]]; then
+      add_check agent_auth skip "host does not have the GitHub App tools" ""
+    elif gh auth token >/dev/null 2>&1; then
+      add_check agent_auth skip "host uses a stored gh login instead of the GitHub App" ""
+    else
+      add_check agent_auth fail "host has neither agent auth config nor a stored gh login" "$config"
+    fi
     return
   fi
   if ! expected="$(jq -er '.onePasswordVault' "$config" 2>/dev/null)" ||

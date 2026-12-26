@@ -24,13 +24,14 @@ if [ -z "${HOMEBREW_PREFIX-}" ]; then
   fi
 fi
 
+# Works on a copy, because zsh (typeset -U) would remove the second of the two outer colons.
 _env_path_drop() {
-  PATH=":$PATH:"
-  while case "$PATH" in *":$1:"*) ;; *) false ;; esac; do
-    PATH="${PATH%%":$1:"*}:${PATH#*":$1:"}"
+  local rest=":$PATH:"
+  while case "$rest" in *":$1:"*) ;; *) false ;; esac; do
+    rest="${rest%%":$1:"*}:${rest#*":$1:"}"
   done
-  PATH="${PATH#:}"
-  PATH="${PATH%:}"
+  rest="${rest#:}"
+  PATH="${rest%:}"
 }
 
 _env_path_prepend() {

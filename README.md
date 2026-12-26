@@ -153,7 +153,7 @@ Publishing needs no `NPM_TOKEN`: npm reads the login from `~/.npmrc`, and releas
 
 `shell/env.sh` sets the constants, tool homes and `PATH` for zsh and bash, and `config/environment.d/90-agents.conf` holds the constants, which systemd reads too. Both reach every agent, so they hold no secrets. A client that needs a token reads its own file, as `rouse` does with `~/.config/rouse/env`.
 
-Shells that coding agents start get no aliases, so `ls`, `cat` and `find` are the standard tools. On Linux, `~/.local/bin` also holds wrappers for `tail` (accepts `tail -3 a b`) and for `pkill` and `pgrep` (`-f` skips the shell that calls them).
+Shells that coding agents start get no aliases, so `ls`, `cat` and `find` are the standard tools. On Linux, `~/.local/bin` also holds wrappers for `tail` (accepts `tail -3 a b`) and for `pkill` and `pgrep`, which pass `--ignore-ancestors` to every call so that a pattern never matches the shell that runs it.
 
 ### Agent host health
 
