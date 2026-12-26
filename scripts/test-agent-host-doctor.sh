@@ -60,3 +60,22 @@ mv "$HOME/.gitconfig" "$HOME/system"
 unset GIT_CONFIG_NOSYSTEM
 export GIT_CONFIG_SYSTEM="$HOME/system"
 check pass pass "system hook"
+
+# Reports the status of the process-argument check when $1 is the only process.
+check_argv() {
+  printf '#!/bin/sh\ncat <<"ARGS"\n%s\nARGS\n' "$1" >"$HOME/bin/ps"
+  chmod +x "$HOME/bin/ps"
+  local status=0 actual
+  "$repo/scripts/agent-host-doctor" --json >"$root/report" || status=$?
+  actual="$(jq -r '.checks[] | select(.id == "secret_argv") | .status' "$root/report")"
+  if ((status > 1)) || [[ "$actual" != "$2" ]]; then
+    echo "FAIL $3 (expected secret_argv=$2, got $actual)"
+    exit 1
+  fi
+  echo "PASS $3"
+}
+
+check_argv 'server --token abc123' fail "token value in arguments"
+check_argv 'server --api-key=abc123' fail "API key value in arguments"
+check_argv 'server --token /run/server.token --port 1' pass "token file path in arguments"
+check_argv 'server --token /run/server.token --password abc123' fail "password next to a token file path"
