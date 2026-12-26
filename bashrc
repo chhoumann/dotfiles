@@ -2,6 +2,9 @@
 # see /usr/share/doc/bash/examples/startup-files (in the package bash-doc)
 # for examples
 
+# Before the interactive check, because bash also reads this file for `ssh host command`.
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/shell/env.sh"
+
 # If not running interactively, don't do anything
 case $- in
     *i*) ;;
@@ -114,9 +117,6 @@ if ! shopt -oq posix; then
   elif [ -f /etc/bash_completion ]; then
     . /etc/bash_completion
   fi
-fi
-if [ -r "$HOME/.cargo/env" ]; then
-    . "$HOME/.cargo/env"
 fi
 PATH=~/.console-ninja/.bin:$PATH
 export PATH=$HOME/.npm-global/bin:$PATH

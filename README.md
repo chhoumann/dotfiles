@@ -147,6 +147,18 @@ Gemini CLI also deletes sessions after 30 days by default. `./install` sets `gen
 
 `~/.npmrc` is a local file on each machine, because `npm login` writes a plain-text token into it. `./install` copies the release-age policy from `npmrc` into it and keeps every other line. Change the policy in `npmrc`, and log in with `npm login`.
 
+Publishing needs no `NPM_TOKEN`: npm reads the login from `~/.npmrc`, and release workflows use OIDC. Never export the token from a shell file, because Orca and every agent it starts would inherit it.
+
+### Shell environment
+
+`shell/env.sh` sets the constants, tool homes and `PATH` for zsh and bash, and `config/environment.d/90-agents.conf` holds the constants, which systemd reads too. Both reach every agent, so they hold no secrets. A client that needs a token reads its own file, as `rouse` does with `~/.config/rouse/env`.
+
+Shells that coding agents start get no aliases, so `ls`, `cat` and `find` are the standard tools. On Linux, `~/.local/bin` also holds wrappers for `tail` (accepts `tail -3 a b`) and for `pkill` and `pgrep`, which pass `--ignore-ancestors` to every call so that a pattern never matches the shell that runs it.
+
+### Agent host health
+
+`agent-host-doctor` checks the host, agent policy, environment and logins without printing secrets. `--json` gives the same report as JSON. On macOS, `./scripts/doctor.sh` checks the Homebrew and dotfiles setup and then runs it.
+
 ### Codex through a proxy
 
 `scripts/setup-codex-proxy.sh` points the default `~/.codex` profile at a CLIProxyAPI endpoint over the Responses API and WebSockets, with model discovery. Codex owns that file, so the script edits only its own keys and keeps a backup.
@@ -241,7 +253,8 @@ dotfiles/
 │   └── enable-touchid-sudo.sh
 ├── scripts/
 │   ├── bootstrap/           # Bootstrap step scripts
-│   └── doctor.sh            # Machine invariant checks
+│   ├── agent-host-doctor    # Host, agent policy, environment and login checks
+│   └── doctor.sh            # macOS setup checks, then agent-host-doctor
 ├── config/                   # Application configs
 │   ├── zellij/
 │   ├── ghostty/
@@ -252,7 +265,7 @@ dotfiles/
 ├── zshrc                    # Zsh configuration
 ├── zprofile                 # Login shell bootstrap
 ├── zprofile.local.example   # Optional machine-specific login shell extras
-├── zshenv                   # Minimal shell env bootstrap
+├── zshenv                   # Loads shell/env.sh
 └── ...
 ```
 
@@ -264,7 +277,7 @@ dotfiles/
 4. **Edit configs**: Modify stable app configurations in `config/`
 5. **Use `~/.zprofile.local` / `~/.zshrc.local`**: Keep machine-local overrides out of tracked core config
 6. **Use `~/.gitconfig.local`**: Keep machine-specific git identity out of tracked config
-7. **Use `~/.config/secrets/api.env`**: Keep exported secrets out of the repo while still letting tracked config reference them
+7. **Use `~/.config/secrets/api.env`**: Keep exported secrets out of the repo while still letting tracked config reference them. Every agent started from your shell inherits what it exports
 
 ## Resources
 

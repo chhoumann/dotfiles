@@ -81,6 +81,7 @@ sudo apt-get update -qq
 apt_wanted=(
   zsh tmux git curl unzip jq ripgrep fd-find bat tree rsync
   zoxide eza btop direnv shellcheck hyperfine gh 1password-cli
+  make bc zip psmisc imagemagick python3-pil
 )
 apt_missing=()
 apt_install=()

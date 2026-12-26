@@ -63,6 +63,7 @@ brew "cmake"            # Build system
 brew "tmux"             # Terminal multiplexer
 brew "zellij"           # Terminal multiplexer
 brew "starship"         # Shell prompt
+brew "coreutils"        # timeout; installs GNU twins of macOS tools with a g prefix
 brew "btop"             # System monitor
 brew "witr"             # Why is this running? (process inspector)
 

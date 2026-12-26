@@ -36,6 +36,8 @@ setup scripts.
 - Codex state and managed worktrees live on `/data/home/codex`. `CODEX_HOME`
   points there, with a compatibility bind at `~/.codex` for app launches that
   still use the default path.
+- `etc/environment.d/50-agentbox.conf` sets `TMPDIR` and `CODEX_HOME`. systemd
+  reads it, and setup-system.sh copies it into /etc/environment for PAM logins.
 - Pool exhaustion is the failure mode: writes fail while df shows free space.
   vdo-pool-check.timer warns at 80% physical. Daily fstrim is what returns
   freed blocks to the pool; do not disable it.

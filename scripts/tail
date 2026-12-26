@@ -1,0 +1,15 @@
+#!/bin/sh
+# Linked as ~/.local/bin/tail on Linux. GNU and uutils tail reject a bare count with
+# several files (`tail -3 a b`), which BSD tail accepts. Pass the count as -n instead.
+native=/usr/bin/tail
+[ -x "$native" ] || native=/run/current-system/sw/bin/tail # NixOS
+
+count="${1#-}"
+case "${1-}" in
+  -*[!0-9]* | -) ;;
+  -*)
+    shift
+    exec "$native" -n "$count" "$@"
+    ;;
+esac
+exec "$native" "$@"

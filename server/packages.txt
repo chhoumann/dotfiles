@@ -18,6 +18,7 @@ curl
 wget
 jq
 unzip
+zip
 build-essential
 # Dev tooling
 git
@@ -27,7 +28,9 @@ docker.io
 docker-buildx
 openjdk-21-jre-headless
 python3-numpy
+python3-pil
 shellcheck
+imagemagick
 strace
 trace-cmd
 # Agent sandboxing (Claude Code native sandbox deps)
@@ -35,6 +38,7 @@ bubblewrap
 socat
 # CLI utilities
 bat
+bc
 btop
 eza
 fd-find
@@ -43,6 +47,7 @@ direnv
 zoxide
 hyperfine
 htop
+psmisc
 tmux
 tree
 zsh
