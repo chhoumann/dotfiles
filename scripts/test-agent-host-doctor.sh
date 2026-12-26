@@ -138,6 +138,17 @@ if [[ "$section" == host && "$(uname -s)" == Linux ]]; then
   expect "an fstab without entries gets a report" mounts=pass:0 claude_auth=pass
   stub findmnt <<<'exit 1'
   expect "unreadable mounts warn" mounts=warn
+  # Like uutils coreutils, where sort follows the locale and comm compares bytes. comm checks
+  # the order only after a line that is in one file, here /dev, which no fstab declares.
+  printf '%s\n' / /var/tmp /data /dev /home/christian/archive /home/christian/Developer /home/christian/.cache /home/christian-old >"$root/mounted-paths"
+  if [[ "$(LC_ALL=en_US.UTF-8 sort "$root/mounted-paths" 2>/dev/null)" == "$(LC_ALL=C sort "$root/mounted-paths")" ]]; then
+    echo "SKIP mounts in a locale that does not sort by bytes: en_US.UTF-8 is not installed"
+  else
+    stub findmnt <<<"case \"\$*\" in *--fstab*) sed '/^\/dev\$/d; s/\$/ rw/' '$root/mounted-paths'; echo '/srv/Backup rw' ;; *) cat '$root/mounted-paths' ;; esac"
+    stub comm <<<"LC_ALL=C exec '$root/tools/comm' \"\$@\""
+    LC_ALL=en_US.UTF-8 expect "mounts in a locale that does not sort by bytes" mounts=fail:/srv/Backup
+    rm "$bin/comm"
+  fi
   stub findmnt <<<"case \"\$*\" in *--fstab*) cat '$root/fstab' ;; *) cat '$root/mounted' ;; esac"
   stub df <<<'exit 1'
   status=0
@@ -162,6 +173,16 @@ if [[ "$section" == host && "$(uname -s)" == Linux ]]; then
   expect "a broken host" root_disk=fail "t3_storage=fail:/dev/root" "mounts=fail:/data/home" "vdo_pool=fail:vdopool=91.20" \
     "hardware_watchdog=warn:inactive=1" "oomd=fail:0" "oom_kills=warn:kernel=2,oomd=1" "kernel_crashes=fail:1 files*" \
     "t3_runtime_mode=warn:latest=full-access;*"
+
+  # The journal of a host that upgraded from systemd 259 holds both wordings, one per kill.
+  cat >"$root/oomd" <<'LOG'
+Killed /user.slice/a.scope due to memory pressure for /user.slice being 61.02% > 50.00% for > 20s with reclaim activity
+Considered 3 cgroups for killing, top candidates were:
+Marked /user.slice/b.scope for killing due to memory pressure for /user.slice being 61.02% > 50.00% for > 20s with reclaim activity
+Marked /user.slice/c.scope for killing due to memory used (9) / total (10) and swap used (9) / total (10) being more than 90.00%
+Failed to kill all processes in /user.slice/c.scope: Input/output error
+LOG
+  expect "oomd kills logged by old and new systemd" "oom_kills=warn:kernel=2,oomd=3"
 
   echo '  vdopool  82.00' >"$root/lvs"
   rm -r "$AGENT_HOST_DOCTOR_SYS/class"
