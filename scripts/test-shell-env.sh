@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for what shells give to agents: shell/env.sh, zshenv, zprofile, zshrc and bashrc,
-# the tail, pkill and pgrep wrappers, and the environment that setup-system.sh writes.
+# the timeout, tail, pkill and pgrep wrappers, and the environment that setup-system.sh writes.
 # shellcheck disable=SC2016  # Child shells expand these.
 set -euo pipefail
 
@@ -91,6 +91,19 @@ print(output.decode().split("RESULT:")[1].splitlines()[0])
 PY
 )"
 
+# The CPU limit ends a wrapper that keeps calling itself, which would otherwise hang the test.
+wrapper="$root/timeout-wrapper"
+mkdir "$wrapper"
+ln -s "$repo/scripts/timeout" "$wrapper/timeout"
+run_timeout='ulimit -t 5; timeout -k 1 5 cmd "a b" "" "*"; echo "exit $?"'
+run_wrapper=(env -i PATH="$wrapper" "$(command -v bash)" --norc -c "$run_timeout")
+is "timeout without coreutils says what to install" \
+  $'timeout: gtimeout is not on PATH; run: brew install coreutils\nexit 127' "$("${run_wrapper[@]}" 2>&1)"
+printf '#!/bin/sh\nprintf "<%%s>" "$@"\nexit 124\n' >"$wrapper/gtimeout"
+chmod +x "$wrapper/gtimeout"
+is "timeout passes gtimeout every argument and returns its status" \
+  '<-k><1><5><cmd><a b><><*>exit 124' "$("${run_wrapper[@]}" 2>&1)"
+
 if [[ "$(uname -s)" == Linux ]]; then
   ln -s "$repo/scripts/tail" "$home/.local/bin/tail"
   ln -s "$repo/scripts/pkill" "$home/.local/bin/pkill"
@@ -111,7 +124,8 @@ if [[ "$(uname -s)" == Linux ]]; then
   marker="agent-trap-$$-$RANDOM"
   is "pkill -f spares the shell that calls it" survived "$(bash -c "pkill -f $marker; echo survived")"
   is "pgrep -f does not match the shell that calls it" "" "$(bash -c "pgrep -f $marker; true")"
-  bash -c "sleep 60; : $marker" &
+  # The sleep outlives its shell, so do not let it hold a pipe that reads this test.
+  bash -c "sleep 60; : $marker" >/dev/null 2>&1 &
   is "pgrep -f finds another process" "$!" "$(bash -c "pgrep -f $marker; true")"
   bash -c "pkill -9 -f $marker; true"
   status=0

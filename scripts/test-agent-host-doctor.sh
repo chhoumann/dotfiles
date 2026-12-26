@@ -182,8 +182,9 @@ if [[ "$section" == host && "$(uname -s)" == Linux ]]; then
   chmod +x "$root/other/node"
   stub python3 <<<"case \"\$*\" in *'import PIL'*) exit 1 ;; esac; exec '$real_python' \"\$@\""
   rm "$bin/killall" "$bin/magick"
+  stub timeout <<<'exit 127' # scripts/timeout without coreutils
   PATH="$PATH:$root/other" expect "missing tools and two Node versions" \
-    "cli_tools=fail:killall magick python3:PIL" "node_installs=warn:v24.0.0 *,v22.0.0 *"
+    "cli_tools=fail:killall timeout magick python3:PIL" "node_installs=warn:v24.0.0 *,v22.0.0 *"
 
   # --- Environment ---
 
