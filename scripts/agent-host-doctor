@@ -76,14 +76,15 @@ check_t3_storage() {
 
 check_mounts() {
   local declared mounted missing
-  mounted="$( { findmnt -rn -o TARGET || true; } | sort -u)"
+  # The C locale, because uutils sort follows the locale while its comm compares bytes.
+  mounted="$( { findmnt -rn -o TARGET || true; } | LC_ALL=C sort -u)"
   if [[ -z "$mounted" ]]; then
     add_check mounts warn "mounts are unreadable" ""
     return
   fi
   # findmnt exits 1 when fstab has no entries.
-  declared="$( { findmnt -rn --fstab -o TARGET,OPTIONS || true; } | awk '$1 ~ /^\// && $2 !~ /(^|,)noauto(,|$)/ {print $1}' | sort -u)"
-  missing="$(comm -23 <(printf '%s\n' "$declared") <(printf '%s\n' "$mounted") | sed '/^$/d' | join_lines)"
+  declared="$( { findmnt -rn --fstab -o TARGET,OPTIONS || true; } | awk '$1 ~ /^\// && $2 !~ /(^|,)noauto(,|$)/ {print $1}' | LC_ALL=C sort -u)"
+  missing="$(LC_ALL=C comm -23 <(printf '%s\n' "$declared") <(printf '%s\n' "$mounted") | sed '/^$/d' | join_lines)"
   if [[ -n "$missing" ]]; then
     add_check mounts fail "mounts declared in fstab are missing" "$missing"
   else
@@ -143,7 +144,8 @@ check_oom_kills() {
     return
   fi
   kernel="$(journalctl -q -o cat --since -7d _TRANSPORT=kernel 2>/dev/null | grep -ci 'out of memory: killed' || true)"
-  oomd="$(journalctl -q -o cat --since -7d -u systemd-oomd 2>/dev/null | grep -c '^Killed ' || true)"
+  # One line per kill: "Killed X due to memory ..." up to systemd 259, "Marked X for killing due to memory ..." since 260.
+  oomd="$(journalctl -q -o cat --since -7d -u systemd-oomd 2>/dev/null | grep -cE '^(Killed .+|Marked .+ for killing) due to memory ' || true)"
   if ((kernel + oomd > 0)); then
     add_check oom_kills warn "processes were killed for memory in the last 7 days" "kernel=$kernel,oomd=$oomd"
   else
