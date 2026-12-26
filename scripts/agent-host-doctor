@@ -291,7 +291,8 @@ fi
 secret_argv_count="$(ps -eo args= | awk '
   BEGIN { IGNORECASE=1; count=0 }
   /agent-host-doctor/ { next }
-  /(^|[[:space:]])(--?(token|api[-_]?key|password|secret)(=|[[:space:]]+)[^[:space:]]+)/ { count++ }
+  # An absolute path names a file that holds the secret, such as --token /run/x.token.
+  /(^|[[:space:]])(--?(token|api[-_]?key|password|secret)(=|[[:space:]]+)[^/[:space:]])/ { count++ }
   /(^|[[:space:]])([A-Z0-9_]*(TOKEN|API_KEY|PASSWORD|SECRET))=[^[:space:]]+/ { count++ }
   END { print count }
 ')"
