@@ -518,8 +518,8 @@ path=("${(@)path:#$PNPM_HOME}")
 [[ -d "$HOME/.safe-chain/bin" ]] && path+=("$HOME/.safe-chain/bin")
 
 _safe_chain_print_warning() {
-  printf "\033[43;30mWarning:\033[0m safe-chain is not available to protect you from installing malware. %s will run without it.\n" "$1"
-  printf "Install safe-chain by using \033[36mnpm install -g @aikidosec/safe-chain\033[0m.\n"
+  printf "\033[43;30mWarning:\033[0m safe-chain is not available to protect you from installing malware. %s will run without it.\n" "$1" >&2
+  printf "Install safe-chain by using \033[36mnpm install -g @aikidosec/safe-chain\033[0m.\n" >&2
 }
 
 _safe_chain_wrap() {
@@ -665,7 +665,7 @@ fi
 
 # Keep personal shims ahead of tool-managed bins so wrappers in ~/.local/bin
 # override package launchers when needed.
-path=("$HOME/.local/bin" ${path:#$HOME/.local/bin})
+path=("$HOME/.local/bin" "${(@)path:#$HOME/.local/bin}")
 # Inside Rex terminals, keep the app's own rex first so it matches its server.
 path_prepend "${REX_BIN_DIR-}"
 
@@ -682,3 +682,9 @@ _dotfiles_load_op_service_account_token() {
 }
 typeset -ag preexec_functions
 preexec_functions=("${(@)preexec_functions:#_dotfiles_load_op_service_account_token}" _dotfiles_load_op_service_account_token)
+
+# Agents write bash: split words and pass unmatched globs through like bash, and turn off
+# `=cmd` expansion (`echo ====` errors in zsh). Set last, because this file is written for zsh.
+if [[ -n "${_agent_shell-}" ]]; then
+  setopt sh_word_split no_nomatch no_equals
+fi
