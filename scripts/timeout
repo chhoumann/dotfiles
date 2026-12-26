@@ -1,0 +1,8 @@
+#!/bin/sh
+# Linked as ~/.local/bin/timeout on macOS. Homebrew's coreutils always installs gtimeout, but
+# its macOS 27 build has no plain `timeout`.
+command -v gtimeout >/dev/null || {
+  echo "timeout: gtimeout is not on PATH; run: brew install coreutils" >&2
+  exit 127
+}
+exec gtimeout "$@"

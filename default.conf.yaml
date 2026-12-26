@@ -119,6 +119,12 @@
           relink: true
           force: true
           if: '[ "$(uname -s)" = Linux ]'
+      ~/.local/bin/timeout:
+          path: scripts/timeout
+          create: true
+          relink: true
+          force: true
+          if: '[ "$(uname -s)" = Darwin ]'
       ~/.config/rex/init.lua:
           path: config/rex/init.lua
           create: true

@@ -168,9 +168,11 @@ check_pstore() {
 
 check_cli_tools() {
   local tool missing=""
-  for tool in bc curl fd git jq killall make python3 rg shellcheck timeout unzip zip; do
+  for tool in bc curl fd git jq killall make python3 rg shellcheck unzip zip; do
     command -v "$tool" >/dev/null || missing+="$tool "
   done
+  # Run it, because the macOS wrapper is there even without coreutils.
+  timeout 1 true >/dev/null 2>&1 || missing+="timeout "
   if $linux; then
     command -v magick >/dev/null || command -v convert >/dev/null || missing+="magick "
     python3 -c 'import PIL' 2>/dev/null || missing+="python3:PIL "
