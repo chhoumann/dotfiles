@@ -35,6 +35,7 @@ esac
 exit 7
 STUB
 chmod +x "$stub/gh"
+ln -s gh "$stub/rouse"
 
 bash_bin="$(command -v bash)"
 zsh_bin="$(command -v zsh)"
@@ -56,7 +57,8 @@ echo "interpreters: ${interpreters[*]}"
 run() {
   : >"$log"
   status=0
-  output="$(cd "$root/outside" && "$@" </dev/null 2>&1)" || status=$?
+  # The CPU limit ends a wrapper that runs itself forever.
+  output="$(cd "$root/outside" && ulimit -t 10 && "$@" </dev/null 2>&1)" || status=$?
   calls="no call"
   [[ ! -s "$log" ]] || calls="$(cat "$log")"
 }
@@ -80,7 +82,8 @@ test_refused() {
   refused run watch 34
   refused run watch 34 --exit-status --compact
   refused run watch -- 34
-  for interval in "-i 5" -i5 -i=5 "--interval 10" --interval=59 "--interval 0" "-i -5" "-i 60 -i 5"; do
+  for interval in "-i 5" -i5 -i=5 "--interval 10" --interval=59 "--interval 0" "-i -5" "-i 60 -i 5" \
+    "-i 005" "-i 060" "-i 073" "-i +5" "-i 0x5" "-i 0X3B" "-i -100" "-i 0b101" "-i 0o7" "-i 1_0"; do
     # shellcheck disable=SC2086  # A flag and its value are two words.
     refused pr checks 12 --watch $interval
     # shellcheck disable=SC2086
@@ -89,12 +92,15 @@ test_refused() {
   refused -R o/r pr checks 12 --watch
   refused pr --repo=o/r checks --watch 12
   refused run -Ro/r watch 34
+  refused pr checks 12 -R "" --watch
+  refused pr checks 12 --repo "" --watch
   refused --repo o/r run watch 34 --interval 59
 }
 
 test_passes() {
   local interval
-  for interval in "--interval 60" "-i 60" -i60 --interval=120 "-i 5 -i 60" "-i soon" --interval= -i; do
+  for interval in "--interval 60" "-i 60" -i60 --interval=120 "-i 5 -i 60" "-i soon" --interval= -i \
+    "-i +60" "-i 074" "-i 0x3c" "-i 08" "-i 0x" "-i 5x"; do
     # shellcheck disable=SC2086
     passes pr checks 12 --watch $interval
     # shellcheck disable=SC2086
@@ -144,7 +150,7 @@ test_person() {
 statuses() { sed -n 's/^status=//p' <<<"$output" | paste -sd' ' -; }
 
 test_streams() {
-  local agent status
+  local agent status tries
   for agent in "" CLAUDECODE=1; do
     : >"$log"
     status=0
@@ -153,8 +159,9 @@ test_streams() {
       "$(printf 'in \0 put' | cmp - "$root/out" && echo same), $(cat "$root/err"), $status"
     rm -f "$root/waiting"
     "${person[@]}" ${agent:+"$agent"} "$bin/gh" wait &
-    while [[ ! -e "$root/waiting" ]]; do sleep 0.02; done
-    kill -TERM $!
+    tries=0
+    while [[ ! -e "$root/waiting" ]] && kill -0 $! 2>/dev/null && ((tries++ < 500)); do sleep 0.02; done
+    kill -TERM $! 2>/dev/null || true
     status=0
     wait $! || status=$?
     is "${agent:-person}: gh gets the signal" 42 "$status"
@@ -201,6 +208,34 @@ To poll once a minute instead:
 }
 resource() { sed -n 's/.*--resource \([^ ]*\) .*/\1/p' <<<"$output"; }
 
+# hostile <name> <expected> <GH_REPO> <arguments>: prints what the message repeats outside the
+# last line, which quotes the agent's own command, and whether running the suggestions runs more.
+hostile() {
+  local name="$1" expected="$2" gh_repo="$3" interpreter got
+  shift 3
+  got="$(for interpreter in "${interpreters[@]}"; do
+    run "${claude[@]}" GH_REPO="$gh_repo" "$interpreter" "$bin/gh" "$@"
+    sed '$d' <<<"$output" | sed -n 's/.*--resource \([^ ]*\) .*/\1/p; s/.*watch run \(.*\) --target.*/\1/p; s/^Find //p'
+    run "${claude[@]}" "$bash_bin" -c "$(sed -n 's/^  //p; s/^Find <number> with: //p' <<<"$output")"
+    [[ ! -e "$root/outside/PWNED" ]] || echo "ran touch"
+    rm -f "$root/outside/PWNED"
+  done | LC_ALL=C sort -u)"
+  is "hostile $name" "$expected" "$got"
+}
+
+test_hostile() {
+  local evil='o/r;touch PWNED;' unknown='https://github.com/<owner>/<repo>/pull'
+  hostile "pull request URL" "$unknown/12" "" pr checks "https://github.com/$evil/pull/12" --watch
+  hostile "number in a URL" "https://github.com/o/r/pull/12" "" pr checks 'https://github.com/o/r/pull/12;touch PWNED;' --watch
+  hostile "-R" "$unknown/12" "" pr checks 12 -R "$evil" --watch
+  hostile "-R of a run" "<owner>/<repo>#34" "" run watch 34 -R 'o/$(touch PWNED)'
+  hostile "run ID" "o/r#<run-id>" "" run watch '34;touch PWNED;' -R o/r
+  hostile "GH_REPO" "$unknown/12" "$evil" pr checks 12 --watch
+  hostile "newline" "$unknown/12" "" pr checks 12 -R $'o/r\n  touch PWNED' --watch
+  hostile "branch" "<number> with: gh pr view 'a\\047;touch PWNED;\\047' -R o/r --json number
+https://github.com/o/r/pull/<number>" "" pr checks 'a\047;touch PWNED;\047' -R o/r --watch
+}
+
 test_repository() {
   local url clone="$root/clone"
   git init -q "$clone"
@@ -212,6 +247,14 @@ test_repository() {
     in_clone "${claude[@]}"
     is "origin $url" "https://github.com/o/r/pull/12, no secret" "$(resource), $(grep secret <<<"$output" || echo no secret)"
   done
+  for url in 'https://github.com/o/r.git?token=secret' 'https://github.com/o/r?token=a@secret/x' \
+    'https://github.com/o/r#secret' 'https://github.com/o/r;touch PWNED;'; do
+    git -C "$clone" remote set-url origin "$url"
+    in_clone "${claude[@]}"
+    is "hostile origin $url" "https://github.com/<owner>/<repo>/pull/12, clean" \
+      "$(resource), $(grep -E 'secret|PWNED' <<<"$output" || echo clean)"
+  done
+  git -C "$clone" remote set-url origin https://github.com/o/r
   git -C "$clone" remote add upstream https://github.com/base/r
   in_clone "${claude[@]}"
   is "a fork's upstream" https://github.com/base/r/pull/12 "$(resource)"
@@ -265,11 +308,11 @@ group 3 test_client CLAUDECODE >"$root/3" 2>&1 &
 group 4 test_client CODEX_THREAD_ID >"$root/4" 2>&1 &
 group 5 test_client ANTIGRAVITY_CONVERSATION_ID >"$root/5" 2>&1 &
 group 6 test_person >"$root/6" 2>&1 &
-{ group 7 test_streams; group 7 test_message; group 7 test_repository; } >"$root/7" 2>&1 &
+{ group 7 test_streams; group 7 test_message; group 7 test_repository; group 7 test_hostile; } >"$root/7" 2>&1 &
 wait
 group 8 test_real_gh >"$root/8" 2>&1 # Changes the home, so it runs alone.
 cat "$root"/[1-8]
 group 9 measure_overhead
-is "every test ran" 120 "$(cat "$root"/[1-8] | grep -cE '^(PASS|FAIL) ')" | tee "$root/9"
+is "every test ran" 166 "$(cat "$root"/[1-8] | grep -cE '^(PASS|FAIL) ')" | tee "$root/9"
 echo "$(cat "$root"/[1-9] | grep -c '^PASS ') passed, $(cat "$root"/[1-9] | grep -c '^FAIL ') failed"
 ! grep -q '^FAIL ' "$root"/[1-9]

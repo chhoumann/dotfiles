@@ -20,11 +20,23 @@ remote_url() {
   done
 }
 
+# gh reads the interval as a Go integer literal, so 060 is 48 and 0x5 is 5.
+polls_too_often() {
+  digits="${1#[-+]}"
+  case "$digits" in
+    0[bBoO]* | [0-9]*_*) return 0 ;; # sh cannot compute these.
+    0[xX] | 0[xX]*[!0-9a-fA-F]*) return 1 ;; # gh rejects this and the next ones.
+    0[xX]*) ;;
+    '' | *[!0-9]* | 0*[89]*) return 1 ;;
+  esac
+  [ "$1" != "${1#-}" ] || [ "$((digits))" -lt 60 ]
+}
+
 # Exits if the arguments are a watch that polls too often.
 refuse_fast_watch() {
   command=
   target=
-  repo="${GH_REPO-}"
+  repo=
   watch=
   interval=0 # Not given, and the defaults are 3 and 10 seconds.
   value_for=
@@ -39,10 +51,10 @@ refuse_fast_watch() {
     fi
     case "$flag" in
       -h | --help | --help=* | -w | --web) return ;; # These do not poll.
-      -R) value_for=-R ;;
+      -R) value_for=-R= ;;
       --repo) value_for=--repo= ;;
       -i | --interval)
-        value_for=-i
+        value_for=-i=
         interval=
         continue
         ;;
@@ -76,11 +88,7 @@ refuse_fast_watch() {
     esac
     set -- "$@" "$arg"
   done
-  [ -n "$watch" ] || return 0
-  case "$interval" in
-    [0-9] | [0-5][0-9] | -[0-9] | -[0-9][0-9]) ;;
-    *) return ;;
-  esac
+  if [ -z "$watch" ] || ! polls_too_often "$interval"; then return; fi
 
   number="${target#\#}"
   case "$target" in
@@ -92,26 +100,33 @@ refuse_fast_watch() {
   esac
   case "$number" in '' | *[!0-9]*) number= ;; esac
 
-  # Reduce a URL to host/owner/repo, without a login that it may contain.
-  repo="${repo:-$(remote_url)}"
+  # Reduce a URL to host/owner/repo, without a login that it may contain. An agent may run what
+  # this prints, so a repository that is no plain owner/repo becomes a placeholder.
+  repo="${repo:-${GH_REPO:-$(remote_url)}}"
+  case "$repo" in *[?#]*) repo= ;; esac
   repo="${repo#*://}"
   repo="${repo##*@}"
   case "$repo" in *:*) repo="${repo%%:*}/${repo#*:}" ;; esac
   repo="${repo%/}"
   repo="${repo%.git}"
   repo="${repo#github.com/}"
-  repo="${repo:-<owner>/<repo>}"
+  case "$repo" in
+    */*/*) ;;
+    *[!A-Za-z0-9_./-]* | [./-]* | */ | */. | */..) repo="<owner>/<repo>" ;;
+    */*) ;;
+    *) repo="<owner>/<repo>" ;;
+  esac
 
   {
     echo "gh: refused before calling GitHub: this watch polls more than once a minute."
     case "$command $repo" in
-      *" "*/*/*) ;; # Another host has no events, and rouse watches only github.com.
+      *" "*/*/*) ;; # Another host has no events, and rouse watches only github.com. Never print it.
       "pr checks "*)
         url="https://github.com/$repo/pull/${number:-<number>}"
         echo "Wait for the next check suite without polling:"
         echo "  gh event listen --resource $url --event com.github.pull_request.check_suite.status.changed.v1"
         [ -n "$number" ] ||
-          echo "Find <number> with: gh pr view${target:+ $(quote "$target") -R $repo} --json number"
+          printf '%s\n' "Find <number> with: gh pr view${target:+ $(quote "$target") -R $repo} --json number"
         echo "Past events are not replayed. So start it in the background, and read the checks once it is listening and after each event:"
         echo "  gh pr checks $url"
         ;;
