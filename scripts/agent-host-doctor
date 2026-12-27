@@ -220,28 +220,25 @@ check_codex_policy() {
   fi
 }
 
+# A real commit in a repository with its own core.hooksPath, which replaces a global hooks folder.
 probe_commit_hook() (
-  local dir
+  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
   dir="$(mktemp -d)" || return 1
   trap 'rm -rf "$dir"' EXIT
   cd "$dir" || return 1
-  git -c core.hooksPath=/dev/null init -q --template= || return 1
-  printf '%s\n\n%s\n' 'Doctor probe' 'Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>' >message
-  "$1" message && [[ "$(cat message)" == 'Doctor probe' ]]
+  git init -q . && git config core.hooksPath hooks || return 1
+  git -c user.name=Doctor -c user.email=doctor@localhost -c commit.gpgSign=false commit -q --allow-empty \
+    -m $'Doctor probe\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>' || return 1
+  [[ "$(git log -1 --format=%B)" == 'Doctor probe' ]]
 )
 
 check_git_hook() {
-  # Read system and global config outside the caller's repository. --path expands ~.
-  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
-  local hooks
-  if ! hooks="$(git -C / config --path --get core.hooksPath)" || [[ -z "$hooks" ]]; then
-    add_check git_commit_msg_hook fail "Git core.hooksPath is missing" "unset"
-  elif [[ ! -d "$hooks" || ! -f "$hooks/commit-msg" || ! -x "$hooks/commit-msg" ]]; then
-    add_check git_commit_msg_hook fail "Git commit-msg hook is missing or not executable" "$hooks/commit-msg"
-  elif ! probe_commit_hook "$hooks/commit-msg" >/dev/null 2>&1; then
-    add_check git_commit_msg_hook fail "Git commit-msg hook failed to strip Claude attribution" "$hooks/commit-msg"
+  local version
+  version="$(git --version 2>/dev/null || echo missing)"
+  if probe_commit_hook >/dev/null 2>&1; then
+    add_check git_commit_msg_hook pass "Git strips Claude attribution, even with a repository's own core.hooksPath" "$version"
   else
-    add_check git_commit_msg_hook pass "Git commit-msg hook strips Claude attribution" "$hooks/commit-msg"
+    add_check git_commit_msg_hook fail "No clean probe commit in a repository with its own core.hooksPath. It needs Git 2.54 and hook.strip-claude-attribution in Git's config" "$version"
   fi
 }
 

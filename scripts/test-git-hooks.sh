@@ -1,46 +1,139 @@
 #!/usr/bin/env bash
+# Tests for the commit hook that the tracked gitconfig installs, with real commits.
 set -euo pipefail
 
-hooks="$(cd "$(dirname "$0")/.." && pwd)/config/git/hooks"
+repo="$(cd "$(dirname "$0")/.." && pwd)"
 root="$(mktemp -d)"
 echo "test files: $root"
 unset GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
-export HOME="$root" XDG_CONFIG_HOME="$root/.config" GIT_CONFIG_NOSYSTEM=1
-git config --global user.name Test
-git config --global user.email test@example.com
-git config --global core.hooksPath "$hooks"
-git init -q "$root/repo"
-cd "$root/repo"
+export HOME="$root" XDG_CONFIG_HOME="$root/.config" GIT_CONFIG_NOSYSTEM=1 GIT_EDITOR=true
+mkdir -p "$root/.config/git"
+ln -s "$repo/config/git/hooks" "$root/.config/git/hooks"
+ln -s "$repo/gitconfig" "$root/.gitconfig"
+git config --file "$root/.gitconfig.local" user.name Test
+git config --file "$root/.gitconfig.local" user.email test@example.com
+failures=0
 
 claude='Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>'
-human='Co-Authored-By: Alice <alice@example.com>'
-generated='🤖 Generated with [Claude Code](https://claude.com/claude-code)'
+footer='🤖 Generated with [Claude Code](https://claude.com/claude-code)'
 commit() { git commit -q --allow-empty -m "$1"; }
-expect_message() {
+# expect LABEL MESSAGE compares the last commit message.
+expect() {
   git log -1 --format=%B >"$root/actual"
-  printf '%s\n\n' "$1" | diff -u - "$root/actual"
+  if printf '%s\n\n' "$2" | diff -u - "$root/actual"; then
+    echo "PASS $1"
+  else
+    echo "FAIL $1"
+    failures=$((failures + 1))
+  fi
+}
+new_repo() {
+  git init -q "$root/$1"
+  cd "$root/$1"
 }
 
-for trailer in "$claude" "$generated" 'co-authored-by: claude <noreply@anthropic.com>' \
-    ' Generated WITH [Claude Code]' ' Co-Authored-By: someone at Anthropic'; do
+# --- What goes and what stays ---
+
+new_repo messages
+for line in "$claude" "$footer" 'co-authored-by: claude <noreply@anthropic.com>' \
+    '🤖 Generated with [Claude Code](https://claude.ai/code)' '🤖 Generated with Claude Code'; do
   commit "Subject
 
 Body
 
-$trailer"
-  expect_message $'Subject\n\nBody'
+$line" 2>"$root/error"
+  expect "removes: $line" $'Subject\n\nBody'
 done
+for line in 'Co-authored-by: Claude Monet <claude@monet.fr>' 'Co-authored-by: Jean-Claude Dupont <jc@example.fr>' \
+    'Co-authored-by: Alice <alice@anthropic.com>' "Co-authored-by: Alice <alice@example.com>, Claude <noreply@anthropic.com>" \
+    'Generated with [Claude Code](https://claude.com/claude-code) from the API schema.' \
+    "$footer is the footer that the hook removes." "$claude is the trailer that the hook removes."; do
+  commit "Subject
+
+$line"
+  expect "keeps: $line" "Subject
+
+$line"
+done
+if commit "$claude" 2>"$root/error"; then exit 1; fi
+grep -q refus "$root/error"
+echo "PASS refuses a commit that is only attribution"
+
+# --- Every repository ---
+
+new_repo hooks-path
+git config core.hooksPath .husky/_
+mkdir -p .husky/_
 commit "Subject
 
-$human"
-expect_message "Subject
+$claude"
+expect "a repository with its own core.hooksPath" Subject
+cat >.husky/_/commit-msg <<'HOOK'
+#!/bin/sh
+echo local >>"$1"
+HOOK
+chmod +x .husky/_/commit-msg
+commit "Subject
 
-$human"
-if commit "$claude" 2>"$root/error"; then exit 1; fi
-grep -q 'refus' "$root/error"
-echo "PASS message cleanup, human trailers and attribution-only refusal"
+$claude"
+expect "its own commit-msg hook gets the clean message" $'Subject\nlocal'
+rm .husky/_/commit-msg
+git commit -q --amend --allow-empty -m "Amended
 
-# Use a real verbose template. A context line in the diff matches the filter.
+$claude"
+expect "amend" Amended
+git switch -qc topic
+commit topic
+git switch -q main
+git merge -q --no-ff -m "Merge
+
+$claude" topic
+expect "merge" Merge
+base="$(git rev-parse HEAD)"
+for step in one two three; do
+  echo "$step" >"$step"
+  git add "$step"
+  case "$step" in
+    one) commit one ;;
+    two) git commit -q --fixup=HEAD ;;
+    three) git commit -q --squash=':/^one' -m "Squashed
+
+$claude" ;;
+  esac
+done
+git rebase -q --autosquash "$base"
+expect "autosquash with fixup and squash" $'one\n\nSquashed'
+[[ "$(git rev-parse HEAD~1)" == "$base" ]]
+
+new_repo local-hooks
+for name in pre-commit commit-msg; do
+  cat >".git/hooks/$name" <<'HOOK'
+#!/bin/sh
+echo "${0##*/}" >>"$HOME/calls"
+[ -z "${1:-}" ] || cat "$1" >>"$HOME/calls"
+[ "${block:-}" != "${0##*/}" ]
+HOOK
+  chmod +x ".git/hooks/$name"
+done
+commit first
+git worktree add -q --detach "$root/linked"
+for folder in local-hooks linked; do
+  cd "$root/$folder"
+  : >"$root/calls"
+  commit "Clean
+
+$claude"
+  printf 'pre-commit\ncommit-msg\nClean\n' | diff -u - "$root/calls"
+  for name in pre-commit commit-msg; do
+    if block="$name" commit blocked; then exit 1; fi
+  done
+  expect "hooks in .git/hooks run once and can refuse ($folder)" Clean
+done
+
+# --- Git's template ---
+
+# A context line in the verbose diff matches the filter.
+new_repo verbose
 printf '%s\nold\n' "$claude" >file
 git add file
 commit before
@@ -54,68 +147,19 @@ printf 'Verbose\n\n%s\n\n' "$trailer" >"$1"
 cat "$HOME/template" >>"$1"
 EDITOR
 chmod +x "$root/editor"
-trailer="$claude" GIT_EDITOR="$root/editor" git -c commit.verbose=true commit -q
-expect_message Verbose
+trailer="$claude" GIT_EDITOR="$root/editor" git commit -q
+expect "verbose commit" Verbose
 grep -Fq " $claude" "$root/template"
 sed -n '/^# /,$p' "$root/template" >"$root/comments"
 sed -n '/^# /,$p' .git/COMMIT_EDITMSG | diff -u "$root/comments" -
+hook="$repo/config/git/hooks/commit-msg"
 printf 'Subject\n\n%s\n\n# comment\n' "$claude" >"$root/msg"
-"$hooks/commit-msg" "$root/msg"
+"$hook" "$root/msg"
 printf 'Subject\n# comment\n' | diff -u - "$root/msg"
 printf '%s\n# comment\n' "$claude" >"$root/msg"
 cat "$root/template" >>"$root/msg"
-if "$hooks/commit-msg" "$root/msg" 2>"$root/error"; then exit 1; fi
+if "$hook" "$root/msg" 2>"$root/error"; then exit 1; fi
 grep -q refus "$root/error"
 echo "PASS comments and verbose diff preserved"
 
-local_hooks="$PWD/.git/hooks"
-cat >"$local_hooks/pre-commit" <<'HOOK'
-#!/bin/sh
-echo pre >>"$HOME/calls"
-exit "${block:-0}"
-HOOK
-cat >"$local_hooks/commit-msg" <<'HOOK'
-#!/bin/sh
-echo msg >>"$HOME/calls"
-cat "$1" >>"$HOME/calls"
-exit "${reject_message:-0}"
-HOOK
-chmod +x "$local_hooks"/{pre-commit,commit-msg}
-git worktree add -q --detach "$root/linked"
-for repo in "$root/repo" "$root/linked"; do
-  cd "$repo"
-  : >"$root/calls"
-  commit "Clean
-
-$claude"
-  printf 'pre\nmsg\nClean\n' | diff -u - "$root/calls"
-  if block=1 commit blocked; then exit 1; fi
-  if reject_message=1 commit rejected; then exit 1; fi
-  expect_message Clean
-done
-echo "PASS local hooks and vetoes in normal and linked worktrees"
-
-for name in applypatch-msg pre-applypatch post-applypatch pre-merge-commit prepare-commit-msg \
-    post-commit pre-rebase post-checkout post-merge pre-push post-rewrite reference-transaction; do
-  cat >"$local_hooks/$name" <<'HOOK'
-#!/bin/sh
-printf '%s %s\n' "$1" "$2"
-cat
-HOOK
-  chmod +x "$local_hooks/$name"
-  printf 'input\n' | "$hooks/$name" one 'two words' >"$root/result"
-  printf 'one two words\ninput\n' | diff -u - "$root/result"
-done
-echo "PASS forwarded arguments and stdin"
-
-mkdir -p .husky/_
-cat >.husky/_/commit-msg <<'HOOK'
-#!/bin/sh
-echo local >>"$1"
-HOOK
-chmod +x .husky/_/commit-msg
-git config core.hooksPath .husky/_
-commit "$claude"
-expect_message "$claude
-local"
-echo "PASS repository hooksPath override"
+((failures == 0))

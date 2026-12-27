@@ -5,8 +5,11 @@
 [color]
 	ui = auto
 [core]
-	hooksPath = ~/.config/git/hooks
 	pager = delta
+# A global core.hooksPath would not run in a repository that sets its own. Needs Git 2.54.
+[hook "strip-claude-attribution"]
+	event = commit-msg
+	command = ~/.config/git/hooks/commit-msg
 [interactive]
 	diffFilter = delta --color-only
 [delta]

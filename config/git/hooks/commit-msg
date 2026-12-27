@@ -9,8 +9,8 @@ from pathlib import Path
 path = Path(sys.argv[1])
 lines = path.read_bytes().splitlines(keepends=True)
 attribution = re.compile(
-    r"^\s*(?:co-authored-by:.*(?:claude|anthropic)|"
-    r"(?:🤖\s*)?generated with \[claude code\])".encode(),
+    r"^\s*(?:co-authored-by:[^<]*<noreply@anthropic\.com>|"
+    r"🤖\s*generated with (?:claude code|\[claude code\]\(\S*\)))\s*$".encode(),
     re.I,
 )
 # Git's verbose diff can contain matching context lines. Keep it byte-for-byte.
@@ -28,6 +28,3 @@ if len(message) != cut:
     path.write_bytes(b"".join(message[:end] + message[comments:] + lines[cut:]))
     print("commit-msg: stripped Claude attribution", file=sys.stderr)
 PY
-
-# shellcheck source=config/git/hooks/_chain
-source "$(dirname "$0")/_chain"

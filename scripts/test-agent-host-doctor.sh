@@ -294,21 +294,24 @@ if [[ "$section" == policy ]]; then
   cp "$repo/claude/settings.json" "$settings"
   hooks="$HOME/.config/git/hooks"
   mkdir -p "$hooks"
+  git config --global core.hooksPath "$hooks"
+  cp "$repo/config/git/hooks/commit-msg" "$hooks/"
+  expect "a global hooks folder, which a repository can replace" claude_attribution=pass git_commit_msg_hook=fail
   cp "$repo/gitconfig" "$HOME/.gitconfig"
-  git init -q "$root/repo"
-  cd "$root/repo"
-  git config core.hooksPath .husky/_
-  expect "missing hook" claude_attribution=pass git_commit_msg_hook=fail
+  expect "the tracked Git config" "git_commit_msg_hook=pass:git version *"
+  stub git <<<"case \"\$*\" in *' commit '*) exec '$real_git' -c hook.commit-msg.enabled=false \"\$@\" ;; esac; exec '$real_git' \"\$@\""
+  expect "a Git that ignores hooks in its config" git_commit_msg_hook=fail
+  rm "$bin/git"
+  chmod -x "$hooks/commit-msg"
+  expect "a hook that cannot start" git_commit_msg_hook=fail
   printf '#!/bin/sh\nexit 0\n' >"$hooks/commit-msg"
-  expect "non-executable hook" git_commit_msg_hook=fail
   chmod +x "$hooks/commit-msg"
-  expect "ineffective hook" git_commit_msg_hook=fail
-  cp "$repo/config/git/hooks/"{commit-msg,_chain} "$hooks/"
-  expect "global hook despite repo override" git_commit_msg_hook=pass
+  expect "a hook that strips nothing" git_commit_msg_hook=fail
+  cp "$repo/config/git/hooks/commit-msg" "$hooks/"
   mv "$HOME/.gitconfig" "$HOME/system"
   unset GIT_CONFIG_NOSYSTEM
   export GIT_CONFIG_SYSTEM="$HOME/system"
-  expect "system hook" git_commit_msg_hook=pass
+  expect "the hook in the system config" git_commit_msg_hook=pass
 fi
 
 if [[ "$section" == logins ]]; then
