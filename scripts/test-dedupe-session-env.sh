@@ -158,5 +158,42 @@ run
 check "file deduped" "$F" "$BLOCK"
 check "old file content left intact" "$T/held" "$TWICE"
 
+# 13. Claude Code runs the guard twice at once when user and managed settings name it by
+#     different paths. The mv wrapper fixes the worst interleaving: a second guard runs from
+#     start to finish between the first one's write and its rename.
+mkdir "$T/mvbin"
+cat > "$T/mvbin/mv" <<EOT
+#!/bin/sh
+PATH='$PATH'
+printf '%s' '{"session_id":"sess-1"}' | CLAUDE_CONFIG_DIR='$T/cfg' sh '$GUARD' > '$T/second' 2>&1
+echo "status=\$?" >> '$T/second'
+exec mv "\$@"
+EOT
+chmod +x "$T/mvbin/mv"
+rm -r "$S"; mkdir "$S"; printf '%s\n' "$TWICE" > "$F"
+report=$(PATH="$T/mvbin:$PATH" run_report)
+[ "$report" = "status=0" ] && ok || bad "a guard overtaken by a second one failed: $report"
+check "the overtaking guard succeeds" "$T/second" "status=0"
+check "file deduped by overlapping guards" "$F" "$BLOCK"
+[ "$(ls -A "$S")" = "sessionstart-hook-1.sh" ] && ok || bad "leftovers of overlapping guards: $(ls -A "$S" | tr '\n' ' ')"
+
+# 14. The same with real concurrency: both guards succeed silently in every trial.
+failed=0
+for _ in $(seq 100); do
+  for _ in $(seq 200); do printf '%s\n' "$BLOCK"; done > "$F"
+  run_report > "$T/r1" & run_report > "$T/r2" & wait
+  [ "$(cat "$T/r1" "$T/r2")" = "status=0
+status=0" ] && [ "$(cat "$F")" = "$BLOCK" ] && [ "$(ls -A "$S")" = "sessionstart-hook-1.sh" ] || failed=$((failed+1))
+done
+[ "$failed" = 0 ] && ok || bad "$failed of 100 concurrent trials failed, last: $(cat "$T/r1" "$T/r2" | tr '\n' '|')"
+
+# 15. A failed rename is reported, and leaves the env file as it was with no temp file beside it.
+printf '#!/bin/sh\nexit 1\n' > "$T/mvbin/mv"
+printf '%s\n' "$TWICE" > "$F"
+report=$(PATH="$T/mvbin:$PATH" run_report)
+[ "$report" = "status=1" ] && ok || bad "failed rename: $report"
+check "file intact after a failed rename" "$F" "$TWICE"
+[ "$(ls -A "$S")" = "sessionstart-hook-1.sh" ] && ok || bad "leftovers after a failed rename: $(ls -A "$S" | tr '\n' ' ')"
+
 echo "awk=$(readlink -f "$(command -v awk)")${AWKBIN:+ as $AWKBIN}: $pass passed, $fail failed"
 [ "$fail" = 0 ]
