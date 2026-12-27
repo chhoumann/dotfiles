@@ -222,7 +222,6 @@ check_codex_policy() {
 
 # A real commit in a repository with its own core.hooksPath, which replaces a global hooks folder.
 probe_commit_hook() (
-  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
   dir="$(mktemp -d)" || return 1
   trap 'rm -rf "$dir"' EXIT
   cd "$dir" || return 1
@@ -233,9 +232,13 @@ probe_commit_hook() (
 )
 
 check_git_hook() {
-  local version
+  # Read system and global config outside the caller's repository.
+  unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
+  local version hooks
   version="$(git --version 2>/dev/null || echo missing)"
-  if probe_commit_hook >/dev/null 2>&1; then
+  if hooks="$(git -C / config --get core.hooksPath 2>/dev/null)"; then
+    add_check git_commit_msg_hook fail "A global core.hooksPath switches off the hooks in every repository's .git/hooks. Remove it" "core.hooksPath=$hooks"
+  elif probe_commit_hook >/dev/null 2>&1; then
     add_check git_commit_msg_hook pass "Git strips Claude attribution, even with a repository's own core.hooksPath" "$version"
   else
     add_check git_commit_msg_hook fail "No clean probe commit in a repository with its own core.hooksPath. It needs Git 2.54 and hook.strip-claude-attribution in Git's config" "$version"

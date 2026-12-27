@@ -299,6 +299,12 @@ if [[ "$section" == policy ]]; then
   expect "a global hooks folder, which a repository can replace" claude_attribution=pass git_commit_msg_hook=fail
   cp "$repo/gitconfig" "$HOME/.gitconfig"
   expect "the tracked Git config" "git_commit_msg_hook=pass:git version *"
+  git init -q "$root/caller"
+  git -C "$root/caller" config core.hooksPath .husky/_
+  GIT_DIR="$root/caller/.git" expect "a repository's own hooks folder is fine" git_commit_msg_hook=pass
+  git config --file "$HOME/.gitconfig.local" core.hooksPath "$hooks"
+  expect "a global hooks folder next to the hook" "git_commit_msg_hook=fail:core.hooksPath=$hooks"
+  rm "$HOME/.gitconfig.local"
   stub git <<<"case \"\$*\" in *' commit '*) exec '$real_git' -c hook.commit-msg.enabled=false \"\$@\" ;; esac; exec '$real_git' \"\$@\""
   expect "a Git that ignores hooks in its config" git_commit_msg_hook=fail
   rm "$bin/git"
@@ -312,6 +318,8 @@ if [[ "$section" == policy ]]; then
   unset GIT_CONFIG_NOSYSTEM
   export GIT_CONFIG_SYSTEM="$HOME/system"
   expect "the hook in the system config" git_commit_msg_hook=pass
+  git config --file "$GIT_CONFIG_SYSTEM" core.hooksPath "$hooks"
+  expect "a system hooks folder next to the hook" "git_commit_msg_hook=fail:core.hooksPath=$hooks"
 fi
 
 if [[ "$section" == logins ]]; then

@@ -76,9 +76,11 @@ if [[ ! -f /etc/apt/sources.list.d/1password.list ]]; then
 fi
 sudo apt-get update -qq
 
-# The commit hook in gitconfig needs Git 2.54, and Ubuntu 26.04 has 2.53.
-sudo apt-get install -y -qq software-properties-common
-sudo add-apt-repository --yes ppa:git-core/ppa
+# The commit hook in gitconfig needs Git 2.54, and Ubuntu 26.04 has 2.53. Debian cannot use a PPA.
+if grep -qx 'ID=ubuntu' /etc/os-release; then
+  sudo apt-get install -y -qq software-properties-common
+  sudo add-apt-repository --yes ppa:git-core/ppa
+fi
 
 # Filter the wishlist against what this release actually ships, so one
 # missing package (e.g. eza on older Ubuntus) doesn't sink the whole run.

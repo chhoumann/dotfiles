@@ -47,7 +47,8 @@ done
 for line in 'Co-authored-by: Claude Monet <claude@monet.fr>' 'Co-authored-by: Jean-Claude Dupont <jc@example.fr>' \
     'Co-authored-by: Alice <alice@anthropic.com>' "Co-authored-by: Alice <alice@example.com>, Claude <noreply@anthropic.com>" \
     'Generated with [Claude Code](https://claude.com/claude-code) from the API schema.' \
-    "$footer is the footer that the hook removes." "$claude is the trailer that the hook removes."; do
+    "$footer is the footer that the hook removes." "$claude is the trailer that the hook removes." \
+    "    $claude"; do
   commit "Subject
 
 $line"
@@ -55,6 +56,8 @@ $line"
 
 $line"
 done
+commit $'Subject\n\n# Details\n\n'"$claude"
+expect "keeps the blank line above a heading" $'Subject\n\n# Details'
 if commit "$claude" 2>"$root/error"; then exit 1; fi
 grep -q refus "$root/error"
 echo "PASS refuses a commit that is only attribution"
@@ -155,7 +158,7 @@ sed -n '/^# /,$p' .git/COMMIT_EDITMSG | diff -u "$root/comments" -
 hook="$repo/config/git/hooks/commit-msg"
 printf 'Subject\n\n%s\n\n# comment\n' "$claude" >"$root/msg"
 "$hook" "$root/msg"
-printf 'Subject\n# comment\n' | diff -u - "$root/msg"
+printf 'Subject\n\n# comment\n' | diff -u - "$root/msg"
 printf '%s\n# comment\n' "$claude" >"$root/msg"
 cat "$root/template" >>"$root/msg"
 if "$hook" "$root/msg" 2>"$root/error"; then exit 1; fi

@@ -58,6 +58,12 @@ ssh "$host" bash -s -- "$(printf '%q' "$REPO_URL")" "$(printf '%q' "$SKILLS_REPO
 set -euo pipefail
 repo_url="$1"; skills_repo_url="$2"; git_name="$3"; git_email="$4"
 if [ -d "$HOME/dotfiles/.git" ]; then
+  # The pull puts gitconfig live. Before 2.54, Git ignores the commit hook in it without an error.
+  if ! printf '%s\n' 2.54 "$(git version | awk '{print $3}')" | sort -VC; then
+    echo "$(git version) is older than 2.54, so dotfiles were not pulled. Upgrade it on this host, then sync again:" >&2
+    echo "  sudo add-apt-repository --yes ppa:git-core/ppa && sudo apt-get install -y git" >&2
+    exit 1
+  fi
   git -C "$HOME/dotfiles" pull --ff-only
 else
   git clone "$repo_url" "$HOME/dotfiles"
