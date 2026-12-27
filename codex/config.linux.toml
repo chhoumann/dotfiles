@@ -44,3 +44,4 @@ enabled = false
 [mcp_servers.atuin]
 command = "atuin"
 args = ["mcp"]
+env = { ATUIN_DB_PATH = ":memory:", ATUIN_HOME = "", ATUIN_DAEMON__SOCKET_PATH = "" }

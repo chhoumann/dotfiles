@@ -10,6 +10,13 @@ set -a
 . "$_env_dir/../config/environment.d/90-agents.conf"
 set +a
 
+# Agents get their own Atuin profile, so they neither find nor record personal shell history.
+# The default daemon socket ignores ATUIN_HOME, so name it here to stay off the personal daemon.
+if [ -n "${CLAUDECODE-}${CODEX_THREAD_ID-}${ANTIGRAVITY_CONVERSATION_ID-}" ]; then
+  export ATUIN_HOME="$HOME/.local/state/atuin-agents"
+  export ATUIN_DAEMON__SOCKET_PATH="$ATUIN_HOME/atuin.sock"
+fi
+
 export EDITOR="${EDITOR:-vim}"
 export BUN_INSTALL="$HOME/.bun"
 export DENO_INSTALL="$HOME/.deno"

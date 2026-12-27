@@ -72,6 +72,10 @@ except ImportError:
 atuin_cmd = sys.argv[1]
 dry_run = sys.argv[2] == "true"
 home = Path.home()
+# The server gets an empty in-memory history, so agents cannot search personal commands. The
+# thread tools use the personal daemon: the blank values undo the agent profile of shell/env.sh,
+# which an agent started from another agent's shell inherits.
+atuin_env = {"ATUIN_DB_PATH": ":memory:", "ATUIN_HOME": "", "ATUIN_DAEMON__SOCKET_PATH": ""}
 
 
 def atomic_write(path: Path, content: str, default_mode: int = 0o600) -> None:
@@ -118,7 +122,7 @@ def update_claude() -> None:
         print(f"WARN: claude: {path} mcpServers is not an object; skipping", file=sys.stderr)
         return
 
-    target = {"type": "stdio", "command": atuin_cmd, "args": ["mcp"]}
+    target = {"type": "stdio", "command": atuin_cmd, "args": ["mcp"], "env": atuin_env}
     if servers.get("atuin") == target:
         print(f"claude: ok ({path})")
         return
@@ -140,21 +144,25 @@ def update_codex() -> None:
         return
 
     original = path.read_text(encoding="utf-8")
+    inline_env = ", ".join(f"{key} = {json.dumps(value)}" for key, value in atuin_env.items())
     desired_section = (
         "[mcp_servers.atuin]\n"
         f"command = {json.dumps(atuin_cmd)}\n"
         'args = ["mcp"]\n'
+        f"env = {{ {inline_env} }}\n"
     )
 
+    # `codex mcp add atuin --env` writes env as a table of its own, which would clash with ours.
+    source = re.sub(r"(?m)^\[mcp_servers\.atuin\.env\][^\n]*\n(?:(?!\[).*\n?)*", "", original)
     header_re = re.compile(r"(?m)^\[mcp_servers\.atuin\][ \t]*(?:#.*)?\r?$")
-    match = header_re.search(original)
+    match = header_re.search(source)
     if match:
-        next_table = re.search(r"(?m)^\[", original[match.end():])
-        section_end = match.end() + next_table.start() if next_table else len(original)
+        next_table = re.search(r"(?m)^\[", source[match.end():])
+        section_end = match.end() + next_table.start() if next_table else len(source)
         replacement = desired_section + ("\n" if next_table else "")
-        updated = original[:match.start()] + replacement + original[section_end:]
+        updated = source[:match.start()] + replacement + source[section_end:]
     else:
-        prefix = original.rstrip("\n")
+        prefix = source.rstrip("\n")
         updated = (prefix + "\n\n" if prefix else "") + desired_section
 
     if updated == original:
@@ -167,7 +175,9 @@ def update_codex() -> None:
         except Exception as exc:
             print(f"WARN: codex: refusing to write invalid TOML to {path}: {exc}", file=sys.stderr)
             return
-        if parsed.get("mcp_servers", {}).get("atuin") != {"command": atuin_cmd, "args": ["mcp"]}:
+        # Codex keeps its own keys here too, such as [mcp_servers.atuin.tools.*] approvals.
+        desired = {"command": atuin_cmd, "args": ["mcp"], "env": atuin_env}
+        if not desired.items() <= parsed.get("mcp_servers", {}).get("atuin", {}).items():
             print(f"WARN: codex: unexpected parsed [mcp_servers.atuin] in {path}; skipping", file=sys.stderr)
             return
 
@@ -205,7 +215,7 @@ def update_opencode() -> None:
         print(f"WARN: opencode: {path} mcp is not an object; skipping", file=sys.stderr)
         return
 
-    target = {"type": "local", "command": [atuin_cmd, "mcp"], "enabled": True}
+    target = {"type": "local", "command": [atuin_cmd, "mcp"], "environment": atuin_env, "enabled": True}
     if mcp.get("atuin") == target:
         print(f"opencode: ok ({path})")
         return

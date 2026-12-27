@@ -635,11 +635,13 @@ ZSH_HIGHLIGHT_STYLES[cursor-matchingbracket]='standout'
 
 if [[ -n "${commands[atuin]-}" && -t 0 && -t 1 ]]; then
   _atuin_config="${ATUIN_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/atuin}/config.toml"
-  if [[ -r "$_atuin_config" && "$_atuin_config" -nt "${ZSH_CACHE_DIR}/atuin-init.zsh" ]]; then
-    rm -f "${ZSH_CACHE_DIR}/atuin-init.zsh"
+  # The output depends on the config, so agents (see shell/env.sh) must not share this cache.
+  _atuin_cache="${ZSH_CACHE_DIR}/atuin-init${ATUIN_HOME:+-agents}.zsh"
+  if [[ -r "$_atuin_config" && "$_atuin_config" -nt "$_atuin_cache" ]]; then
+    rm -f "$_atuin_cache"
   fi
-  unset _atuin_config
-  _dotfiles_source_cached_hook "${ZSH_CACHE_DIR}/atuin-init.zsh" atuin init zsh # ctrl+r: history, ctrl+t: agent threads (overrides fzf's)
+  _dotfiles_source_cached_hook "$_atuin_cache" atuin init zsh # ctrl+r: history, ctrl+t: agent threads (overrides fzf's)
+  unset _atuin_config _atuin_cache
 fi
 _dotfiles_source_cached_hook "${ZSH_CACHE_DIR}/direnv-hook.zsh" direnv hook zsh    # per-directory env vars
 unfunction _dotfiles_source_cached_hook 2>/dev/null
