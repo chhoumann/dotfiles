@@ -45,6 +45,10 @@
       ~/.bashrc:
           force: true
           path: bashrc
+      ~/.bash_profile:
+          force: true
+          path: bash_profile
+          if: '[ "$(uname -s)" = Darwin ]'
       # Shared agent instructions: one file, read by Codex, Claude Code, and Gemini/Antigravity.
       ~/.codex/AGENTS.md:
           path: agents/AGENTS.md
@@ -112,7 +116,11 @@
           create: true
           relink: true
           force: true
-          if: '[ "$(uname -s)" = Linux ]'
+      ~/.local/bin/killall:
+          path: scripts/pkill
+          create: true
+          relink: true
+          force: true
       ~/.local/bin/pgrep:
           path: scripts/pkill
           create: true

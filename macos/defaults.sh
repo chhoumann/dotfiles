@@ -144,9 +144,10 @@ echo "✅ macOS preferences configured!"
 echo ""
 echo "🔄 Restarting affected applications..."
 
-killall Dock
-killall Finder
-killall SystemUIServer
+# The full path skips the guard for agents in ~/.local/bin/killall.
+/usr/bin/killall Dock
+/usr/bin/killall Finder
+/usr/bin/killall SystemUIServer
 
 echo ""
 echo "✨ Done! Some changes may require a logout or restart to take effect."
