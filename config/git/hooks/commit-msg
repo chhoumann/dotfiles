@@ -9,8 +9,8 @@ from pathlib import Path
 path = Path(sys.argv[1])
 lines = path.read_bytes().splitlines(keepends=True)
 attribution = re.compile(
-    r"^\s*(?:co-authored-by:.*(?:claude|anthropic)|"
-    r"(?:🤖\s*)?generated with \[claude code\])".encode(),
+    r"^(?:co-authored-by:[^<]*<noreply@anthropic\.com>|"
+    r"🤖\s*generated with (?:claude code|\[claude code\]\(\S*\)))\s*$".encode(),
     re.I,
 )
 # Git's verbose diff can contain matching context lines. Keep it byte-for-byte.
@@ -18,16 +18,11 @@ cut = next((i for i, line in enumerate(lines)
             if line.startswith(b"# ------------------------ >8 ------------------------")), len(lines))
 message = [line for line in lines[:cut] if not attribution.match(line)]
 if len(message) != cut:
-    # Preserve the comment block, removing blank lines before it or at EOF.
-    end = len(message)
-    while end and (not message[end - 1].strip() or message[end - 1].startswith(b"#")):
-        end -= 1
-    if not end:
+    if not any(line.strip() and not line.startswith(b"#") for line in message):
         sys.exit("commit-msg: refusing an attribution-only commit")
-    comments = next((i for i in range(end, len(message)) if message[i].startswith(b"#")), len(message))
-    path.write_bytes(b"".join(message[:end] + message[comments:] + lines[cut:]))
+    # Git removes trailing blank lines too, but only after the repository's own hook has read them.
+    while not message[-1].strip():
+        message.pop()
+    path.write_bytes(b"".join(message + lines[cut:]))
     print("commit-msg: stripped Claude attribution", file=sys.stderr)
 PY
-
-# shellcheck source=config/git/hooks/_chain
-source "$(dirname "$0")/_chain"
