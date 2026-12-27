@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Tests for the pkill guard: an agent's pkill signals only what that agent session started, in
-# every client and shell, and a person's pkill stays the system's. Every target is a sleeping
-# process that this test starts, and every pattern is a path that only this run uses.
+# Tests for the pkill and killall guard: an agent's commands signal only what that agent session
+# started, in every client and shell, and a person's commands stay the system's. Every target is
+# a sleeping process that this test starts, with a name and path that only this run uses.
 # shellcheck disable=SC2016  # Child shells expand these.
 set -euo pipefail
 
@@ -26,29 +26,36 @@ mkdir -p "$home/.local/bin"
 for file in zshenv zprofile zshrc bashrc bash_profile; do
   [[ ! -e "$repo/$file" ]] || ln -s "$repo/$file" "$home/.$file"
 done
-ln -s "$repo/scripts/pkill" "$home/.local/bin/pkill"
+for file in pkill killall; do ln -s "$repo/scripts/pkill" "$home/.local/bin/$file"; done
 
 bash_bin="$(command -v bash)"
 zsh_bin="$(command -v zsh)"
 person=(env -i HOME="$home" TERM=dumb PATH="$home/.local/bin:$PATH" __NIXOS_SET_ENVIRONMENT_DONE=1)
 claude=("${person[@]}" CLAUDECODE=1 CLAUDE_CODE_SESSION_ID="claude-$$")
 
-# `sleeper <marker>` sleeps in one process, reports its PID in the marker file, and ends by
-# itself after two minutes.
+# `start <marker>` starts a sleeper in the background. The marker is a link to bash, so that
+# pkill -f finds its path and killall finds its name. The sleeper reports its PID in <marker>.pid
+# and ends by itself after two minutes.
 mkfifo "$root/never"
-printf '#!%s\necho $$ | tee -a "%s" >"$1.new"; mv "$1.new" "$1"\nread -r -t 120 _ <>"%s"\n' \
-  "$bash_bin" "$root/pids" "$root/never" >"$root/sleeper"
-chmod +x "$root/sleeper"
-new_marker() { marker="$(mktemp -u "$root/target.XXXXXX")"; }
-signals=(-9 -KILL -SIGKILL)
-[[ "$(uname -s)" != Linux ]] || signals+=("--signal KILL" --signal=KILL "-e -9")
-start='start() { "'"$root"'/sleeper" "$1" >/dev/null 2>&1 & while [ ! -s "$1" ]; do sleep 0.02; done; }'
+printf 'echo $$ | tee -a "%s" >"$1.new"; mv "$1.new" "$1.pid"\nread -r -t 120 _ <>"%s"\n' \
+  "$root/pids" "$root/never" >"$root/sleeper"
+new_marker() { marker="$(mktemp -u "$root/pg.XXXXXXXXXX")"; }
+start='start() { ln -s "'"$bash_bin"'" "$1"; "$1" "'"$root"'/sleeper" "$1" >/dev/null 2>&1 & while [ ! -s "$1.pid" ]; do sleep 0.02; done; }'
 
-# Starts a sleeper from a shell that then exits, so that it is no child of a later pkill.
+signals=(-9 -KILL -SIGKILL)
+unsupported=(-I -s) # macOS: ask first, and only show the matches.
+regexp=-m
+[[ "$(uname -s)" != Linux ]] || {
+  signals+=("--signal KILL" --signal=KILL)
+  unsupported=(-i -w)
+  regexp=-r
+}
+
+# Starts a sleeper from a shell that then exits, so that it is no child of a later command.
 target() {
   new_marker
   "$@" "$bash_bin" -c "$start; start $marker" </dev/null
-  pid="$(cat "$marker")"
+  pid="$(cat "$marker.pid")"
 }
 
 # state <pid> <expected>: waits up to a second for a kill to take effect.
@@ -80,18 +87,22 @@ refuses() {
   local name="$1"
   shift
   target "${person[@]}"
-  run "$@" "pkill -9 -f $marker"
-  is "$name: refuses a process it did not start" "alive, status 1, exact PID hint" \
-    "$(state "$pid" alive), status $status, $([[ "$output" == *"exact PID: kill <pid>"* ]] && echo "exact PID hint" || echo "output: $output")"
+  run "$@" "pkill -9 -f $marker; echo pkill=\$?; killall -9 ${marker##*/}; echo killall=\$?"
+  is "$name: refuses a process it did not start" "alive, pkill=1 killall=1, 2 exact PID hints" \
+    "$(state "$pid" alive), $(results), $(grep -c 'exact PID: kill <pid>' <<<"$output" || true) exact PID hints"
 }
 
+results() { grep -oE '(pkill|killall)=[0-9]+' <<<"$output" | paste -sd' ' -; }
+
 kills() {
-  local name="$1"
+  local name="$1" first
   shift
   new_marker
-  run "$@" "$start; start $marker; pkill -f $marker; echo status=\$?"
-  is "$name: kills its own child" "killed, status=0" \
-    "$(state "$(cat "$marker")" killed), $(grep -o 'status=[0-9]*' <<<"$output")"
+  first="$marker"
+  new_marker
+  run "$@" "$start; start $first; pkill -f $first; echo pkill=\$?; start $marker; killall ${marker##*/}; echo killall=\$?"
+  is "$name: kills its own children" "killed killed, pkill=0 killall=0" \
+    "$(state "$(cat "$first.pid")" killed) $(state "$(cat "$marker.pid")" killed), $(results)"
 }
 
 test_client() {
@@ -124,37 +135,84 @@ test_sessions() {
   target "${person[@]}"
   run "${claude[@]}" "$bash_bin" -c "$start; start $marker-own; pkill -9 -f $marker; :"
   is "a pattern that also matches another process kills nothing" "alive alive" \
-    "$(state "$pid" alive) $(state "$(cat "$marker-own")" alive)"
+    "$(state "$pid" alive) $(state "$(cat "$marker-own.pid")" alive)"
   run "${claude[@]}" "$bash_bin" -c "pkill -9 --no-such-option -f $marker"
   is "options that pgrep rejects kill nothing" "alive, status 1" "$(state "$pid" alive), status $status"
   run "${claude[@]}" "$bash_bin" -c "pkill -f $marker-none"
-  is "no match gives status 1 and no message" "1:" "$status:$output"
+  is "pkill without a match gives status 1 and no message" "1:" "$status:$output"
+  run "${claude[@]}" "$bash_bin" -c "killall ${marker##*/}-none"
+  is "killall without a match gives status 1 and its own message" "1: yes" \
+    "$status: $([[ "$output" == *"no process found"* || "$output" == "No matching processes"* ]] && echo yes || echo "$output")"
+}
+
+test_killall() {
+  local foreign other option
+  target "${person[@]}"
+  foreign="$pid"
+  other="${marker##*/}"
+  new_marker
+  run "${claude[@]}" "$bash_bin" -c "$start; start $marker; killall -9 ${marker##*/} $other; echo killall=\$?"
+  is "killall with another process among its names kills nothing" "alive alive, killall=1" \
+    "$(state "$foreign" alive) $(state "$(cat "$marker.pid")" alive), $(results)"
+
+  new_marker
+  other="$marker"
+  new_marker
+  run "${claude[@]}" "$bash_bin" -c "$start; start $other; start $marker; killall -9 -- ${other##*/} ${marker##*/}; echo killall=\$?"
+  is "killall takes several names" "killed killed, killall=0" \
+    "$(state "$(cat "$other.pid")" killed) $(state "$(cat "$marker.pid")" killed), $(results)"
+
+  for option in "-u $(id -un)" "$regexp"; do
+    new_marker
+    run "${claude[@]}" "$bash_bin" -c "$start; start $marker; killall $option ${marker##*/}; echo killall=\$?"
+    is "killall ${option%% *} works" "killed, killall=0" "$(state "$(cat "$marker.pid")" killed), $(results)"
+    target "${person[@]}"
+    run "${claude[@]}" "$bash_bin" -c "killall $option ${marker##*/}; echo killall=\$?"
+    is "killall ${option%% *} refuses a process it did not start" "alive, killall=1" "$(state "$pid" alive), $(results)"
+  done
+
+  for option in "${unsupported[@]}"; do
+    new_marker
+    run "${claude[@]}" "$bash_bin" -c "$start; start $marker; killall $option ${marker##*/}; echo killall=\$?"
+    is "killall $option kills nothing" "alive, killall=1" "$(state "$(cat "$marker.pid")" alive), $(results)"
+  done
 }
 
 test_signals() {
   local signal
   for signal in "${signals[@]}"; do
     new_marker
-    run "${claude[@]}" "$bash_bin" -c "$start; start $marker; pkill $signal -f -- $marker; wait \$!; echo status=\$?"
-    is "pkill $signal sends that signal" "status=137" "$(grep -o 'status=.*' <<<"$output")"
+    run "${claude[@]}" "$bash_bin" -c "$start; start $marker; pkill $signal -f -- $marker; wait \$!; echo status=\$?
+      rm $marker*; start $marker; killall $signal -- ${marker##*/}; wait \$!; echo status=\$?"
+    is "$signal sends that signal" "status=137 status=137" "$(grep -o 'status=.*' <<<"$output" | paste -sd' ' -)"
   done
+  # Linux killall takes the signal after -s. pkill -s is a session.
+  [[ "$regexp" == -r ]] || return 0
+  new_marker
+  run "${claude[@]}" "$bash_bin" -c "$start; start $marker; killall -s KILL ${marker##*/}; wait \$!; echo status=\$?"
+  is "killall -s KILL sends that signal" "status=137" "$(grep -o 'status=.*' <<<"$output")"
 }
 
 test_person() {
-  local shell
+  local shell command
   for shell in "$zsh_bin -c" "$zsh_bin -lic" "$bash_bin -c" "$bash_bin -lic"; do
-    target "${person[@]}"
-    # shellcheck disable=SC2086  # The shell and its option are two words.
-    run in_terminal "${person[@]}" $shell "pkill -9 -f $marker"
-    is "a person's ${shell##*/} kills any process" "killed, status 0" "$(state "$pid" killed), status $status"
+    for command in pkill killall; do
+      target "${person[@]}"
+      # shellcheck disable=SC2086  # The shell and its option are two words.
+      run in_terminal "${person[@]}" $shell "case $command in pkill) pkill -9 -f $marker;; *) killall -9 ${marker##*/};; esac"
+      is "$command in a person's ${shell##*/} kills any process" "killed, status 0" "$(state "$pid" killed), status $status"
+    done
   done
 }
 
 test_client Claude "${claude[@]}" >"$root/1" 2>&1 &
 test_client Codex "${person[@]}" CODEX_THREAD_ID="codex-$$" >"$root/2" 2>&1 &
 test_client Antigravity "${person[@]}" ANTIGRAVITY_CONVERSATION_ID="antigravity-$$" >"$root/3" 2>&1 &
-{ test_sessions; test_signals; test_person; } >"$root/4" 2>&1 &
+{ test_sessions; test_killall; } >"$root/4" 2>&1 &
+{ test_signals; test_person; } >"$root/5" 2>&1 &
 wait
-cat "$root"/[1-4]
-is "every test ran" $((52 + ${#signals[@]})) "$(cat "$root"/[1-4] | grep -cE '^(PASS|FAIL) ')"
+cat "$root"/[1-5]
+expected=$((42 + 7 + 6 + ${#unsupported[@]} + ${#signals[@]} + 8))
+[[ "$regexp" != -r ]] || expected=$((expected + 1))
+is "every test ran" "$expected" "$(cat "$root"/[1-5] | grep -cE '^(PASS|FAIL) ')"
 [[ ! -s "$root/failures" ]]

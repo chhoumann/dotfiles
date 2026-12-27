@@ -116,6 +116,11 @@
           create: true
           relink: true
           force: true
+      ~/.local/bin/killall:
+          path: scripts/pkill
+          create: true
+          relink: true
+          force: true
       ~/.local/bin/pgrep:
           path: scripts/pkill
           create: true

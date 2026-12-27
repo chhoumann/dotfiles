@@ -1,28 +1,29 @@
 #!/bin/sh
-# Linked as ~/.local/bin/pkill, and on Linux also as ~/.local/bin/pgrep.
+# Linked as ~/.local/bin/pkill and killall, and on Linux also as ~/.local/bin/pgrep.
 #
 # On Linux, `bash -c 'pkill -f server'` has "server" in its own arguments, so procps pkill kills
 # the calling shell and pgrep always finds a match. Skip the caller's own processes, as BSD
 # pkill and pgrep do.
 #
-# In a coding agent's shell, pkill signals only processes that the agent's session started. If
-# the pattern matches any other process, such as an app or another agent, it signals nothing.
+# In a coding agent's shell, pkill and killall signal only processes that the agent's session
+# started. If any other process matches, such as an app or another agent, they signal nothing.
 name="${0##*/}"
 bin=/usr/bin
 [ -x "$bin/$name" ] || bin=/run/current-system/sw/bin # NixOS
 linux=
 [ "$(uname -s)" != Linux ] || linux=1
 
-if [ "$name" != pkill ] || [ -z "${CLAUDECODE-}${CODEX_THREAD_ID-}${ANTIGRAVITY_CONVERSATION_ID-}" ]; then
-  exec "$bin/$name" ${linux:+--ignore-ancestors} "$@"
+if [ "$name" = pgrep ] || [ -z "${CLAUDECODE-}${CODEX_THREAD_ID-}${ANTIGRAVITY_CONVERSATION_ID-}" ]; then
+  [ "$name" = killall ] || [ -z "$linux" ] || set -- --ignore-ancestors "$@"
+  exec "$bin/$name" "$@"
 fi
 
 refuse() {
-  echo "pkill: refused, nothing was killed: $1" >&2
+  echo "$name: refused, nothing was killed: $1 Find the process with pgrep, then use the exact PID: kill <pid>" >&2
   exit 1
 }
 
-# Split the signal from the options that select processes, which pgrep takes too.
+# Split the signal from the options that select processes.
 signal=TERM
 next_is_signal=
 options=1
@@ -35,19 +36,42 @@ for arg do
   fi
   case "$options$arg" in
     1--) options= ;;
-    1--help | 1--version) exec "$bin/pkill" "$arg" ;;
-    1--signal) next_is_signal=1; continue ;;
-    1--signal=*) signal="${arg#*=}"; continue ;;
-    1-[0-9]* | 1-[[:upper:]][[:upper:]]*) signal="${arg#-}"; continue ;;
-    1-e | 1--echo) continue ;;
+    1-*)
+      # -s and -I differ in macOS killall, where they only show the matches and ask first.
+      case "$name$linux $arg" in
+        *" --help" | *" --version" | "killall"*" -l") exec "$bin/$name" "$arg" ;;
+        *" --signal" | "killall1 -s") next_is_signal=1; continue ;;
+        *" --signal="*) signal="${arg#*=}"; continue ;;
+        *" -"[0-9]* | *" -"[[:upper:]][[:upper:]]*) signal="${arg#-}"; continue ;;
+        "pkill"*" -e" | "pkill"*" --echo") continue ;;
+        "pkill"* | "killall1 -I" | "killall"*" -"[cemoqrtuvyz]) ;;
+        *) refuse "this guard does not support the option $arg." ;;
+      esac
+      ;;
   esac
   set -- "$@" "$arg"
 done
 
-pids="$("$bin/pgrep" ${linux:+--ignore-ancestors} "$@")"
-status=$?
-[ "$status" -ne 1 ] || exit 1 # No match.
-[ "$status" -eq 0 ] || refuse "pgrep does not accept these options. Find the process with pgrep, then use the exact PID: kill <pid>"
+if [ "$name" = pkill ]; then
+  pids="$("$bin/pgrep" ${linux:+--ignore-ancestors} "$@")"
+  status=$?
+  [ "$status" -ne 1 ] || exit 1 # No match.
+  [ "$status" -eq 0 ] || refuse "pgrep does not accept these options."
+else
+  # Let killall list its matches without a signal: on Linux it asks about each and gets no
+  # answer, and on macOS -s prints the kill commands.
+  if [ -n "$linux" ]; then
+    matches="$(LC_ALL=C "$bin/killall" -i "$@" </dev/null 2>&1)"
+    pids="$(printf '%s\n' "$matches" | grep -oE '\([0-9]+\) \? \(y/N\)' | grep -oE '[0-9]+')"
+  else
+    matches="$("$bin/killall" -s "$@" </dev/null 2>&1)"
+    pids="$(printf '%s\n' "$matches" | sed -n 's/^kill -.* \([0-9][0-9]*\)$/\1/p')"
+  fi
+  if [ -z "$pids" ]; then
+    [ -z "$matches" ] || printf '%s\n' "$matches" >&2
+    exit 1
+  fi
+fi
 
 # An agent's commands pass its IDs on to every process they start. Compare all of them, because
 # an agent that runs inside another one inherits the outer agent's ID.
@@ -83,7 +107,7 @@ started_here() {
 }
 
 for pid in $pids; do
-  started_here "$pid" || refuse "the pattern matches PID $pid ($(ps -o comm= -p "$pid")), which this agent session did not start. List the matches with pgrep, then use the exact PID: kill <pid>"
+  started_here "$pid" || refuse "the pattern matches PID $pid ($(ps -o comm= -p "$pid")), which this agent session did not start."
 done
 # Signal the checked PIDs instead of matching again.
 # shellcheck disable=SC2086  # One argument for each PID.
