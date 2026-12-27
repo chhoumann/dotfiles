@@ -1,0 +1,12 @@
+; pnpm 10 reads this file, later versions config.yaml. Keep the exclusions in step with npmrc.
+minimum-release-age=2880
+minimum-release-age-exclude[]=@openai/codex*
+minimum-release-age-exclude[]=@anthropic-ai/claude-code*
+minimum-release-age-exclude[]=@opencode/cli*
+minimum-release-age-exclude[]=opencode-ai
+minimum-release-age-exclude[]=opencode-darwin-*
+minimum-release-age-exclude[]=opencode-linux-*
+minimum-release-age-exclude[]=opencode-windows-*
+minimum-release-age-exclude[]=@xai-official/grok*
+minimum-release-age-exclude[]=@earendil-works/pi-*
+minimum-release-age-exclude[]=@chhoumann/*

@@ -95,6 +95,8 @@ else
 fi
 check_symlink_into_repo "$HOME/.config/topgrade.toml" "~/.config/topgrade.toml"
 check_symlink_into_repo "$HOME/.config/uv/uv.toml" "~/.config/uv/uv.toml"
+check_symlink_into_repo "$HOME/Library/Preferences/pnpm/config.yaml" "~/Library/Preferences/pnpm/config.yaml"
+check_symlink_into_repo "$HOME/Library/Preferences/pnpm/rc" "~/Library/Preferences/pnpm/rc"
 check_symlink_into_repo "$HOME/.config/atuin/config.toml" '~/.config/atuin/config.toml'
 check_symlink_into_repo "$HOME/.config/atuin/themes/github-dark.toml" '~/.config/atuin/themes/github-dark.toml'
 

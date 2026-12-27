@@ -1,0 +1,13 @@
+# 48 hours, for pnpm 11 and later. pnpm 10 reads rc. Keep the exclusions in step with npmrc.
+minimumReleaseAge: 2880
+minimumReleaseAgeExclude:
+  - "@openai/codex*"
+  - "@anthropic-ai/claude-code*"
+  - "@opencode/cli*"
+  - "opencode-ai"
+  - "opencode-darwin-*"
+  - "opencode-linux-*"
+  - "opencode-windows-*"
+  - "@xai-official/grok*"
+  - "@earendil-works/pi-*"
+  - "@chhoumann/*"
