@@ -305,7 +305,7 @@ if [[ "$section" == policy ]]; then
   git config --file "$HOME/.gitconfig.local" core.hooksPath "$hooks"
   expect "a global hooks folder next to the hook" "git_commit_msg_hook=fail:core.hooksPath=$hooks"
   rm "$HOME/.gitconfig.local"
-  stub git <<<"case \"\$*\" in *' commit '*) exec '$real_git' -c hook.commit-msg.enabled=false \"\$@\" ;; esac; exec '$real_git' \"\$@\""
+  stub git <<<"case \"\$*\" in *' commit '*) exec '$real_git' -c hook.strip-claude-attribution.enabled=false \"\$@\" ;; esac; exec '$real_git' \"\$@\""
   expect "a Git that ignores hooks in its config" git_commit_msg_hook=fail
   rm "$bin/git"
   chmod -x "$hooks/commit-msg"

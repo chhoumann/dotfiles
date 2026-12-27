@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests for the commit hook that the tracked gitconfig installs, with real commits.
 set -euo pipefail
+trap 'echo "FAIL stopped at line $LINENO"' ERR
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 root="$(mktemp -d)"
@@ -158,11 +159,12 @@ sed -n '/^# /,$p' .git/COMMIT_EDITMSG | diff -u "$root/comments" -
 hook="$repo/config/git/hooks/commit-msg"
 printf 'Subject\n\n%s\n\n# comment\n' "$claude" >"$root/msg"
 "$hook" "$root/msg"
-printf 'Subject\n\n# comment\n' | diff -u - "$root/msg"
+# Git reduces the two blank lines to one.
+printf 'Subject\n\n\n# comment\n' | diff -u - "$root/msg"
 printf '%s\n# comment\n' "$claude" >"$root/msg"
 cat "$root/template" >>"$root/msg"
 if "$hook" "$root/msg" 2>"$root/error"; then exit 1; fi
 grep -q refus "$root/error"
 echo "PASS comments and verbose diff preserved"
 
-((failures == 0))
+exit "$((failures > 0))"

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Tests what sync-remote.sh does on the box. ssh runs its commands here, with the box's home and PATH.
+# shellcheck disable=SC2016  # The stand-in scripts expand these variables.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
