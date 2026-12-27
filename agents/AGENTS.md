@@ -51,6 +51,9 @@ When a step doesn't need my input, keep going, and put status notes in the same 
 - When starting fresh or when the choice is genuinely open, default to pnpm (Node) and uv (Python). For anything not listed, prefer the fast, actively-maintained tool over the legacy default.
 - **Model & ML tool freshness:** Never pick legacy ML libraries or model slugs from training memory (`tesseract`, `whisper`, stale LLM/OCR/ASR/TTS/embedding defaults). Before choosing a new model or ML tool, query the live provider catalog (`models.list`) or run a quick live check for current SOTA (quality, latency, cost) and verify availability. Already pinned, verified dependencies need no re-check.
 - **Browser testing & QA:** Default to the `agent-browser` CLI for headless QA, E2E browser testing, and general browser automation (unless the repo or task specifies another browser tool). On macOS, pass `--mute-audio` to Chromium via `--args "--mute-audio"` (or `AGENT_BROWSER_ARGS="--mute-audio"`) so headless runs never play audio unexpectedly.
+  - Coding hosts set `AGENT_BROWSER_OBSERVE=1` (`agent-browser` >= 0.45.1), so page-changing commands already print an `observation` with the changed interactive elements, failed HTTP responses, and uncaught page errors. Skip the extra `snapshot -i` or `errors` call after a click or fill.
+  - `observation unchanged` covers interactive elements only. Verify plain text changes with `get text` or a full `snapshot`.
+  - Timing-sensitive scripts and strict output parsers can opt out with `AGENT_BROWSER_OBSERVE=0` or `--observe=false`. Never use `--no-observe`: it does not exist, and `type` enters it as text.
 
 ## Telemetry
 
