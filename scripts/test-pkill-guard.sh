@@ -147,6 +147,11 @@ test_sessions() {
     is "pkill $option does not take the count for a PID" "alive, pkill=1, no PID named" \
       "$(state "$(cat "$marker.pid")" alive), $(results), $([[ "$output" == *"matches PID"* ]] && echo "$output" || echo "no PID named")"
   done
+  new_marker
+  ln -s "$bash_bin" "$marker"
+  run "${claude[@]}" "$bash_bin" -c "$marker $root/sleeper $marker \$'two\n1 lines' >/dev/null 2>&1 &
+    while [ ! -s $marker.pid ]; do sleep 0.02; done; pkill -f $marker; echo pkill=\$?"
+  is "pkill kills a command of several lines" "killed, pkill=0" "$(state "$(cat "$marker.pid")" killed), $(results)"
   run "${claude[@]}" "$bash_bin" -c "pkill -f $marker-none"
   is "pkill without a match gives status 1 and no message" "1:" "$status:$output"
   run "${claude[@]}" "$bash_bin" -c "killall ${marker##*/}-none"
@@ -191,14 +196,14 @@ test_signals() {
   local signal
   for signal in "${signals[@]}"; do
     new_marker
-    run "${claude[@]}" "$bash_bin" -c "$start; start $marker; pkill $signal -f -- $marker; wait \$!; echo status=\$?
-      rm $marker*; start $marker; killall $signal -- ${marker##*/}; wait \$!; echo status=\$?"
+    run "${claude[@]}" "$bash_bin" -c "$start; start $marker; pkill $signal -f -- $marker || kill \$!; wait \$!; echo status=\$?
+      rm $marker*; start $marker; killall $signal -- ${marker##*/} || kill \$!; wait \$!; echo status=\$?"
     is "$signal sends that signal" "status=137 status=137" "$(grep -o 'status=.*' <<<"$output" | paste -sd' ' -)"
   done
   # Linux killall takes the signal after -s. pkill -s is a session.
   [[ "$regexp" == -r ]] || return 0
   new_marker
-  run "${claude[@]}" "$bash_bin" -c "$start; start $marker; killall -s KILL ${marker##*/}; wait \$!; echo status=\$?"
+  run "${claude[@]}" "$bash_bin" -c "$start; start $marker; killall -s KILL ${marker##*/} || kill \$!; wait \$!; echo status=\$?"
   is "killall -s KILL sends that signal" "status=137" "$(grep -o 'status=.*' <<<"$output")"
 }
 
@@ -221,7 +226,7 @@ test_client Antigravity "${person[@]}" ANTIGRAVITY_CONVERSATION_ID="antigravity-
 { test_signals; test_person; } >"$root/5" 2>&1 &
 wait
 cat "$root"/[1-5]
-expected=$((42 + 12 + 6 + ${#unsupported[@]} + ${#signals[@]} + 8))
+expected=$((42 + 13 + 6 + ${#unsupported[@]} + ${#signals[@]} + 8))
 [[ "$regexp" != -r ]] || expected=$((expected + 1))
 is "every test ran" "$expected" "$(cat "$root"/[1-5] | grep -cE '^(PASS|FAIL) ')"
 [[ ! -s "$root/failures" ]]
