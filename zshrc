@@ -530,6 +530,7 @@ _safe_chain_wrap() {
   fi
 }
 
+# Package managers only. Through Safe Chain, a Python script killed by a signal exits 0.
 npx() { _safe_chain_wrap npx "$@"; }
 yarn() { _safe_chain_wrap yarn "$@"; }
 pnpm() { _safe_chain_wrap pnpm "$@"; }
@@ -543,8 +544,6 @@ pip3() { _safe_chain_wrap pip3 "$@"; }
 uv() { _safe_chain_wrap uv "$@"; }
 uvx() { _safe_chain_wrap uvx "$@"; }
 poetry() { _safe_chain_wrap poetry "$@"; }
-python() { _safe_chain_wrap python "$@"; }
-python3() { _safe_chain_wrap python3 "$@"; }
 pipx() { _safe_chain_wrap pipx "$@"; }
 npm() {
   if [[ "$1" == "-v" || "$1" == "--version" ]] && [[ $# -eq 1 ]]; then
