@@ -93,6 +93,7 @@ All configs are version controlled and symlinked:
 - pnpm (48 hours: `config/pnpm/rc` for pnpm 10, `config/pnpm/config.yaml` for later versions)
   - To let one version through, such as an urgent security patch, add `minimumReleaseAgeExclude: ["hono@5.0.6"]` to the project's `pnpm-workspace.yaml`. In that project it replaces the shared exclusions.
 - uv (`exclude-newer = "7 days"`)
+- Safe Chain checks `pip`, `pipx` and `uv` installs for malware and package age, but not `python3 -m pip`: it reports a killed `python3` as a success, and a killed test run must never look like a pass. Use `uv`.
 - Claude Code
 - Shared agent instructions (`agents/AGENTS.md` linked to `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`, and `~/.gemini/GEMINI.md`)
 - Atuin (shell history, AI Threads sync, and MCP)
