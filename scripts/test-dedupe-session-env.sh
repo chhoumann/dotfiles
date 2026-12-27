@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Behaviour checks for claude/hooks/dedupe-session-env.sh. Linux only (GNU stat).
 # Usage: test-dedupe-session-env.sh [awk binary]
 # With an awk binary given, the guard runs with that awk first on PATH.
