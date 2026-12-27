@@ -160,6 +160,8 @@ Shells that coding agents start get no aliases, so `ls`, `cat` and `find` are th
 
 On every host, `pkill` and `killall` in `~/.local/bin` also guard the shells of Claude Code, Codex and Antigravity. If a process matches that the agent's session did not start, they kill nothing and ask for the exact PID. Outside those shells they run the system's commands. They do not cover full paths such as `/usr/bin/killall`, `sudo`, or `pgrep` piped into `kill`. For options that the guard does not know, such as `killall -w`, it also kills nothing. macOS hides the environment of its own programs, so there it can also refuse such a program from an earlier command, and `kill <pid>` still works.
 
+In the same shells, the `gh` wrapper in `~/.local/bin` refuses `gh pr checks --watch` and `gh run watch` unless `--interval` is 60 seconds or more, because all agents share one GitHub API limit. It exits with 64 before it calls GitHub, and prints the `gh event listen` or `rouse watch` command to use instead.
+
 ### Agent host health
 
 `agent-host-doctor` checks the host, agent policy, environment and logins without printing secrets. `--json` gives the same report as JSON. On macOS, `./scripts/doctor.sh` checks the Homebrew and dotfiles setup and then runs it.

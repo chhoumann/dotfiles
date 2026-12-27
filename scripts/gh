@@ -1,24 +1,160 @@
-#!/usr/bin/env bash
-# Use the dedicated GitHub App on headless agent boxes, and the normal gh
-# keyring/Desktop authentication everywhere else.
-set -euo pipefail
+#!/bin/sh
+# Linked as ~/.local/bin/gh. In a coding agent's shell, refuses watches that poll GitHub more
+# than once a minute, because all agents share one API rate limit. On headless agent boxes, gh
+# logs in as the dedicated GitHub App, and everywhere else with its normal keyring or desktop login.
 
-gh_bin=""
-for candidate in /usr/bin/gh /opt/homebrew/bin/gh /usr/local/bin/gh; do
-  if [[ -x "$candidate" ]]; then
-    gh_bin="$candidate"
-    break
+# Prints an argument the way a shell reads it back.
+quote() {
+  case "$1" in
+    '' | *[!A-Za-z0-9_./:=@%+,-]*) printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# The base repository, which gh takes from the first of these remotes unless one is set as default.
+remote_url() {
+  default="$(git config --get-regexp '^remote\..*\.gh-resolved$' '^base$' 2>/dev/null)"
+  default="${default#remote.}"
+  for remote in "${default%%.gh-resolved*}" upstream github origin; do
+    [ -z "$remote" ] || ! git remote get-url "$remote" 2>/dev/null || return
+  done
+}
+
+# Exits if the arguments are a watch that polls too often.
+refuse_fast_watch() {
+  command=
+  target=
+  repo="${GH_REPO-}"
+  watch=
+  interval=0 # Not given, and the defaults are 3 and 10 seconds.
+  value_for=
+  # Without an interval, "$@" becomes the command to suggest.
+  for arg do
+    shift
+    if [ -n "$value_for" ]; then
+      flag="$value_for$arg"
+      value_for=
+    else
+      flag="$arg"
+    fi
+    case "$flag" in
+      -h | --help | --help=* | -w | --web) return ;; # These do not poll.
+      -R) value_for=-R ;;
+      --repo) value_for=--repo= ;;
+      -i | --interval)
+        value_for=-i
+        interval=
+        continue
+        ;;
+      --interval=* | -i*)
+        interval="${flag#--interval}"
+        interval="${interval#-i}"
+        interval="${interval#=}"
+        continue
+        ;;
+      --repo=* | -R*)
+        repo="${flag#--repo}"
+        repo="${repo#-R}"
+        repo="${repo#=}"
+        ;;
+      --watch | --watch=[1tT] | --watch=true | --watch=True | --watch=TRUE) watch=1 ;;
+      --watch=*) watch= ;;
+      --) continue ;;
+      -*) ;;
+      *)
+        case "$command" in
+          '') command="$arg" ;;
+          pr | run) command="$command $arg" ;;
+          *) target="${target:-$arg}" ;;
+        esac
+        case "$command" in
+          pr | run | "pr checks") ;;
+          "run watch") watch=1 ;;
+          *) return ;;
+        esac
+        ;;
+    esac
+    set -- "$@" "$arg"
+  done
+  [ -n "$watch" ] || return 0
+  case "$interval" in
+    [0-9] | [0-5][0-9] | -[0-9] | -[0-9][0-9]) ;;
+    *) return ;;
+  esac
+
+  number="${target#\#}"
+  case "$target" in
+    *://*/pull/*)
+      repo="${target%%/pull/*}"
+      number="${target#*/pull/}"
+      number="${number%%[!0-9]*}"
+      ;;
+  esac
+  case "$number" in '' | *[!0-9]*) number= ;; esac
+
+  # Reduce a URL to host/owner/repo, without a login that it may contain.
+  repo="${repo:-$(remote_url)}"
+  repo="${repo#*://}"
+  repo="${repo##*@}"
+  case "$repo" in *:*) repo="${repo%%:*}/${repo#*:}" ;; esac
+  repo="${repo%/}"
+  repo="${repo%.git}"
+  repo="${repo#github.com/}"
+  repo="${repo:-<owner>/<repo>}"
+
+  {
+    echo "gh: refused before calling GitHub: this watch polls more than once a minute."
+    case "$command $repo" in
+      *" "*/*/*) ;; # Another host has no events, and rouse watches only github.com.
+      "pr checks "*)
+        url="https://github.com/$repo/pull/${number:-<number>}"
+        echo "Wait for the next check suite without polling:"
+        echo "  gh event listen --resource $url --event com.github.pull_request.check_suite.status.changed.v1"
+        [ -n "$number" ] ||
+          echo "Find <number> with: gh pr view${target:+ $(quote "$target") -R $repo} --json number"
+        echo "Past events are not replayed. So start it in the background, and read the checks once it is listening and after each event:"
+        echo "  gh pr checks $url"
+        ;;
+      *)
+        echo "Let rouse wake you when the run ends (\`rouse status\` lists the targets):"
+        echo "  rouse watch run $repo#${number:-<run-id>} --target <target>${ORCA_AGENT_SESSION_ID:+ --arg session=orca_session_id:$ORCA_AGENT_SESSION_ID} --once-done"
+        ;;
+    esac
+    echo "To poll once a minute instead:"
+    printf '  gh'
+    for arg do printf ' %s' "$(quote "$arg")"; done
+    echo " --interval 60"
+  } >&2
+  # gh itself exits with 0, 1, 2 (cancelled), 4 (no login) and 8 (pending). 64 is EX_USAGE.
+  exit 64
+}
+
+[ -z "${CLAUDECODE-}${CODEX_THREAD_ID-}${ANTIGRAVITY_CONVERSATION_ID-}" ] || refuse_fast_watch "$@"
+
+# The real gh is the first one in PATH after this script. Looking only further on means that this
+# never loops with another wrapper. Apps on macOS and git's credential helper can have a PATH
+# without gh, so end with the places where it is installed.
+gh_bin=
+search="$PATH:/usr/bin:/opt/homebrew/bin:/usr/local/bin:/run/current-system/sw/bin"
+set -f
+IFS=:
+for dir in $search; do
+  # shellcheck disable=SC3013  # dash and the sh of macOS have -ef.
+  if [ "$dir/gh" -ef "$0" ]; then
+    gh_bin=
+  elif [ -z "$gh_bin" ] && [ -f "$dir/gh" ] && [ -x "$dir/gh" ]; then
+    gh_bin="$dir/gh"
   fi
 done
+unset IFS
 
-if [[ -z "$gh_bin" ]]; then
+if [ -z "$gh_bin" ]; then
   echo "GitHub CLI is not installed" >&2
   exit 127
 fi
 
-token_file="${OP_SERVICE_ACCOUNT_TOKEN_FILE:-$HOME/.config/agent-auth/op-service-account-token}"
-if [[ -r "$token_file" ]]; then
-  GH_TOKEN="$("$HOME/.local/bin/github-app-token")"
+if [ -r "${OP_SERVICE_ACCOUNT_TOKEN_FILE:-$HOME/.config/agent-auth/op-service-account-token}" ]; then
+  GH_TOKEN="$("$HOME/.local/bin/github-app-token")" || exit
   export GH_TOKEN
 fi
 
