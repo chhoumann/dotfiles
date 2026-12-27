@@ -90,6 +90,7 @@ All configs are version controlled and symlinked:
 - Zed (code editor)
 - Lazygit (git TUI)
 - npm (`min-release-age=7`)
+- pnpm (48 hours: `config/pnpm/rc` for pnpm 10, `config/pnpm/config.yaml` for later versions)
 - uv (`exclude-newer = "7 days"`)
 - Claude Code
 - Shared agent instructions (`agents/AGENTS.md` linked to `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`, and `~/.gemini/GEMINI.md`)

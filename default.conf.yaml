@@ -176,6 +176,31 @@
           create: true
           relink: true
           force: true
+      # Link the files, not the folder: pnpm 11 and later keep the login there, in auth.ini.
+      ~/.config/pnpm/config.yaml:
+          path: config/pnpm/config.yaml
+          create: true
+          relink: true
+          force: true
+          if: '[ "$(uname -s)" = Linux ]'
+      ~/.config/pnpm/rc:
+          path: config/pnpm/rc
+          create: true
+          relink: true
+          force: true
+          if: '[ "$(uname -s)" = Linux ]'
+      ~/Library/Preferences/pnpm/config.yaml:
+          path: config/pnpm/config.yaml
+          create: true
+          relink: true
+          force: true
+          if: '[ "$(uname -s)" = Darwin ]'
+      ~/Library/Preferences/pnpm/rc:
+          path: config/pnpm/rc
+          create: true
+          relink: true
+          force: true
+          if: '[ "$(uname -s)" = Darwin ]'
       ~/.config/starship.toml:
           path: config/starship/starship.toml
           create: true
