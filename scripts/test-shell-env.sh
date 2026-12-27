@@ -45,11 +45,15 @@ is "a token the caller sets for one command still arrives" fixture \
   "$("${clean[@]}" NPM_TOKEN=fixture "$zsh_bin" -c 'print -r "$NPM_TOKEN"' </dev/null)"
 
 # zsh, bash and BASH_ENV give the same environment.
-show='printf "%s\n" "$PATH" "$PLAYWRIGHT_SKIP_BROWSER_GC $T3CODE_TELEMETRY_ENABLED $T3CODE_OTEL_SDK_DISABLED $UV_TORCH_BACKEND $EDITOR"'
+show='printf "%s\n" "$PATH" "$PLAYWRIGHT_SKIP_BROWSER_GC $T3CODE_TELEMETRY_ENABLED $T3CODE_OTEL_SDK_DISABLED $UV_TORCH_BACKEND $AGENT_BROWSER_OBSERVE $EDITOR"'
 from_zsh="$("${clean[@]}" "$zsh_bin" -c "$show" </dev/null)"
-is "the constants are exported" "1 false true auto vim" "$(tail -n 1 <<<"$from_zsh")"
+is "the constants are exported" "1 false true auto 1 vim" "$(tail -n 1 <<<"$from_zsh")"
 is "bashrc matches zshenv before its interactive check" "$from_zsh" "$("${clean[@]}" bash -c ". ~/.bashrc; $show" </dev/null)"
 is "BASH_ENV matches zshenv" "$from_zsh" "$("${clean[@]}" BASH_ENV="$repo/shell/env.sh" bash -uc "$show" </dev/null)"
+observe='echo "$AGENT_BROWSER_OBSERVE"'
+is "a zsh script keeps the caller's AGENT_BROWSER_OBSERVE=0" 0 "$("${clean[@]}" AGENT_BROWSER_OBSERVE=0 "$zsh_bin" -c "$observe" </dev/null)"
+is "a bash script keeps the caller's AGENT_BROWSER_OBSERVE=0" 0 \
+  "$("${clean[@]}" AGENT_BROWSER_OBSERVE=0 BASH_ENV="$repo/shell/env.sh" bash -c "$observe" </dev/null)"
 is "personal bins move to the front once, pnpm's leaves" "$home/.local/bin:$home/.cargo/bin:/a:/b" \
   "$(env -i HOMEBREW_PREFIX=/none HOME="$home" PATH="/a:$home/.cargo/bin:$home/.local/share/pnpm:/b:$home/.local/bin:$home/.cargo/bin" \
     "$(command -v bash)" --norc -c '. "$1/shell/env.sh"; echo "$PATH"' _ "$repo" </dev/null |
