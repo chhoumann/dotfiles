@@ -211,10 +211,3 @@
       - command: ./scripts/setup-atuin-mcp.sh
         description: Register Atuin MCP for installed coding agents
         stdout: true
-
-# - create:
-#     - ~/downloads
-#     - ~/.vim/undo-history
-
-#- shell:
-# - [git submodule update --init --recursive, Installing submodules]

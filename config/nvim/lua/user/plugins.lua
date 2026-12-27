@@ -84,12 +84,6 @@ return packer.startup(function(use)
 
   use({ "christoomey/vim-conflicted", requires = "tpope/vim-fugitive", cmd = {"Conflicted"}})
 
-  -- Doesn't work very well right now. Hopefully it does in the future!
-  -- use {
-  --   'ldelossa/gh.nvim',
-  --   requires = { { 'ldelossa/litee.nvim' } }
-  -- }
-
   -- Better git commit experience
   use({"rhysd/committia.vim", opt = true, setup = [[vim.cmd('packadd committia.vim')]]})
 
@@ -111,12 +105,10 @@ return packer.startup(function(use)
   use 'hrsh7th/cmp-cmdline' -- cmdline completions
   use 'hrsh7th/cmp-calc' -- math calc
 
-  -- use {"quangnguyen30192/cmp-nvim-ultisnips", after = {'nvim-cmp', 'ultisnips'}} -- snippet engine support
   use { 'saadparwaiz1/cmp_luasnip' }
 
   -- Snippet engine & snippets
   use "L3MON4D3/LuaSnip" --snippet engine
-  --use "SirVer/ultisnips" -- snippet engine
   use({"honza/vim-snippets"})
   use({"rafamadriz/friendly-snippets"})
 

@@ -2,7 +2,7 @@
 export IS_VSCODE=false
 DOTFILES_DIR="${${(%):-%N}:A:h}"
 
-# GitHub Dark palette — applied to fzf, man, autosuggestion, and syntax
+# GitHub Dark palette - applied to fzf, man, autosuggestion, and syntax
 # highlighting. Plugin-array overrides for autosuggest/highlighting live
 # *after* the zinit load block below; the env vars set here are read at
 # tool-invocation time and are safe to set early.
@@ -185,7 +185,6 @@ bindkey '^[r' redo
 HISTSIZE=5000
 HISTFILE=~/.zsh_history
 SAVEHIST=$HISTSIZE
-HISTDUP=erase
 setopt appendhistory
 setopt sharehistory
 setopt hist_ignore_space
