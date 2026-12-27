@@ -53,10 +53,15 @@ for arg do
 done
 
 if [ "$name" = pkill ]; then
-  pids="$("$bin/pgrep" ${linux:+--ignore-ancestors} "$@")"
+  # With -l, pgrep prints a name after each PID. Refuse any other output, such as the bare number
+  # that -c prints.
+  matches="$("$bin/pgrep" ${linux:+--ignore-ancestors} -l "$@")"
   status=$?
   [ "$status" -ne 1 ] || exit 1 # No match.
-  [ "$status" -eq 0 ] || refuse "pgrep does not accept these options."
+  if [ "$status" -ne 0 ] || printf '%s\n' "$matches" | LC_ALL=C grep -qvE '^[0-9]+ '; then
+    refuse "with these options, pgrep does not list the matching processes."
+  fi
+  pids="$(printf '%s\n' "$matches" | LC_ALL=C sed 's/ .*//')"
 else
   # Let killall list its matches without a signal: on Linux it asks about each and gets no
   # answer, and on macOS -s prints the kill commands.

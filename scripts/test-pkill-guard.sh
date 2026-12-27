@@ -121,6 +121,9 @@ test_client() {
 }
 
 test_sessions() {
+  local option
+  refuses "Claude without a session ID" "${person[@]}" CLAUDECODE=1 "$bash_bin" -c
+  kills "Claude without a session ID" "${person[@]}" CLAUDECODE=1 "$bash_bin" -c
   # Python stands in for a dev server, because macOS hides the environment of its own programs.
   new_marker
   "${claude[@]}" "$bash_bin" -c 'python3 -c "import time; time.sleep(120)" "$0" >/dev/null 2>&1 & echo $! >"$0"' "$marker"
@@ -138,6 +141,12 @@ test_sessions() {
     "$(state "$pid" alive) $(state "$(cat "$marker-own.pid")" alive)"
   run "${claude[@]}" "$bash_bin" -c "pkill -9 --no-such-option -f $marker"
   is "options that pgrep rejects kill nothing" "alive, status 1" "$(state "$pid" alive), status $status"
+  for option in -c --count -fc; do
+    new_marker
+    run "${claude[@]}" "$bash_bin" -c "$start; start $marker; pkill $option -f $marker; echo pkill=\$?"
+    is "pkill $option does not take the count for a PID" "alive, pkill=1, no PID named" \
+      "$(state "$(cat "$marker.pid")" alive), $(results), $([[ "$output" == *"matches PID"* ]] && echo "$output" || echo "no PID named")"
+  done
   run "${claude[@]}" "$bash_bin" -c "pkill -f $marker-none"
   is "pkill without a match gives status 1 and no message" "1:" "$status:$output"
   run "${claude[@]}" "$bash_bin" -c "killall ${marker##*/}-none"
@@ -212,7 +221,7 @@ test_client Antigravity "${person[@]}" ANTIGRAVITY_CONVERSATION_ID="antigravity-
 { test_signals; test_person; } >"$root/5" 2>&1 &
 wait
 cat "$root"/[1-5]
-expected=$((42 + 7 + 6 + ${#unsupported[@]} + ${#signals[@]} + 8))
+expected=$((42 + 12 + 6 + ${#unsupported[@]} + ${#signals[@]} + 8))
 [[ "$regexp" != -r ]] || expected=$((expected + 1))
 is "every test ran" "$expected" "$(cat "$root"/[1-5] | grep -cE '^(PASS|FAIL) ')"
 [[ ! -s "$root/failures" ]]
