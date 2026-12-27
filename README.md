@@ -91,6 +91,7 @@ All configs are version controlled and symlinked:
 - Lazygit (git TUI)
 - npm (`min-release-age=7`)
 - pnpm (48 hours: `config/pnpm/rc` for pnpm 10, `config/pnpm/config.yaml` for later versions)
+  - To let one version through, such as an urgent security patch, add `minimumReleaseAgeExclude: ["hono@5.0.6"]` to the project's `pnpm-workspace.yaml`. In that project it replaces the shared exclusions.
 - uv (`exclude-newer = "7 days"`)
 - Claude Code
 - Shared agent instructions (`agents/AGENTS.md` linked to `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`, and `~/.gemini/GEMINI.md`)
