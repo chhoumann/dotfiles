@@ -4,7 +4,6 @@ require "user.plugins"
 require "user.colorscheme"
 
 -- Plugins config
--- require "user.ultisnips"
 require "user.cmp"
 require "user.lsp"
 require "user.leaderf"
@@ -28,7 +27,6 @@ require "user.neoscroll"
 require "user.autosave"
 require "user.vim-mundo"
 require 'user.zen-mode'
--- require "user.gh_nvim" -- Waiting for more improvements. Feels buggy.
 require "user.luasnip_config"
 
 

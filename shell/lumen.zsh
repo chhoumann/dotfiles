@@ -17,8 +17,6 @@
 
 command -v lumen >/dev/null 2>&1 || return 0
 
-typeset -g _LUMEN_ALIASES_FILE="${${(%):-%x}:A}"
-
 # ───── dispatcher ─────
 
 ld() {
