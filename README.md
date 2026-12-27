@@ -157,6 +157,8 @@ Publishing needs no `NPM_TOKEN`: npm reads the login from `~/.npmrc`, and releas
 
 Shells that coding agents start get no aliases, so `ls`, `cat` and `find` are the standard tools. On Linux, `~/.local/bin` also holds wrappers for `tail` (accepts `tail -3 a b`) and for `pkill` and `pgrep`, which pass `--ignore-ancestors` to every call so that a pattern never matches the shell that runs it. On macOS, it holds a wrapper for `timeout` that runs `gtimeout` from Homebrew's `coreutils`.
 
+On every host, `~/.local/bin/pkill` also guards the shells of Claude Code, Codex and Antigravity. If a pattern matches a process that the agent's session did not start, it kills nothing and asks for the exact PID. Outside those shells it runs the system's `pkill`. It does not cover `/usr/bin/pkill`, `sudo pkill` or `killall`. macOS hides the environment of its own programs, so there it can also refuse such a program from an earlier command, and `kill <pid>` still works.
+
 ### Agent host health
 
 `agent-host-doctor` checks the host, agent policy, environment and logins without printing secrets. `--json` gives the same report as JSON. On macOS, `./scripts/doctor.sh` checks the Homebrew and dotfiles setup and then runs it.

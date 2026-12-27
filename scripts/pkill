@@ -1,8 +1,90 @@
 #!/bin/sh
-# Linked as ~/.local/bin/pkill and pgrep on Linux. `bash -c 'pkill -f server'` has "server"
-# in its own arguments, so procps pkill kills the calling shell and pgrep always finds a
-# match. Skip the caller's own processes, as BSD pkill and pgrep do.
+# Linked as ~/.local/bin/pkill, and on Linux also as ~/.local/bin/pgrep.
+#
+# On Linux, `bash -c 'pkill -f server'` has "server" in its own arguments, so procps pkill kills
+# the calling shell and pgrep always finds a match. Skip the caller's own processes, as BSD
+# pkill and pgrep do.
+#
+# In a coding agent's shell, pkill signals only processes that the agent's session started. If
+# the pattern matches any other process, such as an app or another agent, it signals nothing.
 name="${0##*/}"
-native="/usr/bin/$name"
-[ -x "$native" ] || native="/run/current-system/sw/bin/$name" # NixOS
-exec "$native" --ignore-ancestors "$@"
+bin=/usr/bin
+[ -x "$bin/$name" ] || bin=/run/current-system/sw/bin # NixOS
+linux=
+[ "$(uname -s)" != Linux ] || linux=1
+
+if [ "$name" != pkill ] || [ -z "${CLAUDECODE-}${CODEX_THREAD_ID-}${ANTIGRAVITY_CONVERSATION_ID-}" ]; then
+  exec "$bin/$name" ${linux:+--ignore-ancestors} "$@"
+fi
+
+refuse() {
+  echo "pkill: refused, nothing was killed: $1" >&2
+  exit 1
+}
+
+# Split the signal from the options that select processes, which pgrep takes too.
+signal=TERM
+next_is_signal=
+options=1
+for arg do
+  shift
+  if [ -n "$next_is_signal" ]; then
+    signal="$arg"
+    next_is_signal=
+    continue
+  fi
+  case "$options$arg" in
+    1--) options= ;;
+    1--help | 1--version) exec "$bin/pkill" "$arg" ;;
+    1--signal) next_is_signal=1; continue ;;
+    1--signal=*) signal="${arg#*=}"; continue ;;
+    1-[0-9]* | 1-[[:upper:]][[:upper:]]*) signal="${arg#-}"; continue ;;
+    1-e | 1--echo) continue ;;
+  esac
+  set -- "$@" "$arg"
+done
+
+pids="$("$bin/pgrep" ${linux:+--ignore-ancestors} "$@")"
+status=$?
+[ "$status" -ne 1 ] || exit 1 # No match.
+[ "$status" -eq 0 ] || refuse "pgrep does not accept these options. Find the process with pgrep, then use the exact PID: kill <pid>"
+
+# An agent's commands pass its IDs on to every process they start. Compare all of them, because
+# an agent that runs inside another one inherits the outer agent's ID.
+ids="$(env | grep -E '^(CLAUDE_CODE_SESSION_ID|CODEX_THREAD_ID|ANTIGRAVITY_CONVERSATION_ID)=')"
+
+has_ids() {
+  [ -n "$ids" ] || return 1
+  if [ -n "$linux" ]; then
+    environment="$(tr '\0' '\n' <"/proc/$1/environ")"
+  else
+    environment="$(ps -Eww -o command= -p "$1" | tr ' ' '\n')"
+  fi 2>/dev/null
+  for id in $ids; do
+    printf '%s\n' "$environment" | grep -Fxq -- "$id" || return 1
+  done
+}
+
+# macOS hides the environment of its own programs, so also accept children of the calling shell.
+# Without a shell in between, the parent is the agent's client, which can serve many sessions.
+shell="$(ps -o comm= -p "$PPID")"
+case "${shell##*/}" in
+  sh | bash | zsh | dash | -*) shell="$PPID" ;;
+  *) shell= ;;
+esac
+
+started_here() {
+  ancestor="$1"
+  while [ "${ancestor:-0}" -gt 1 ]; do
+    if [ "$ancestor" = "$shell" ] || has_ids "$ancestor"; then return 0; fi
+    ancestor="$(ps -o ppid= -p "$ancestor" | tr -d ' ')"
+  done
+  return 1
+}
+
+for pid in $pids; do
+  started_here "$pid" || refuse "the pattern matches PID $pid ($(ps -o comm= -p "$pid")), which this agent session did not start. List the matches with pgrep, then use the exact PID: kill <pid>"
+done
+# Signal the checked PIDs instead of matching again.
+# shellcheck disable=SC2086  # One argument for each PID.
+kill -s "${signal#SIG}" $pids
