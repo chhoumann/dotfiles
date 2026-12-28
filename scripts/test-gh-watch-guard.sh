@@ -40,6 +40,10 @@ ln -s gh "$stub/rouse"
 bash_bin="$(command -v bash)"
 zsh_bin="$(command -v zsh)"
 
+# Every variable that marks an agent's shell.
+clients=(CLAUDECODE CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID GEMINI_CLI CURSOR_AGENT COPILOT_CLI
+  OPENCODE AI_AGENT ORCA_AGENT_SESSION_ID)
+
 # Runs a group of tests with its own call log, so that groups can run at the same time.
 group() {
   log="$root/$1.calls"
@@ -272,7 +276,7 @@ test_repository() {
 }
 
 test_real_gh() {
-  local copy="$root/copy"
+  local client copy="$root/copy"
   mkdir "$copy"
   cp "$repo/scripts/gh" "$copy/gh"
   run "${claude[@]}" PATH="$bin:$repo/scripts:$copy:$bin:$copy:$stub:$PATH" gh pr view
@@ -286,8 +290,10 @@ test_real_gh() {
   chmod +x "$bin/github-app-token"
   run "${claude[@]}" "$bin/gh" pr view
   is "a headless box logs in as the GitHub App" "7 minted <pr><view> token=app" "$status $(paste -sd' ' - <<<"$calls")"
-  run "${claude[@]}" "$bin/gh" run watch 34
-  is "a refused watch gets no token" "64 no call" "$status $calls"
+  for client in "${clients[@]}"; do
+    run "${person[@]}" "$client=1" "$bin/gh" run watch 34
+    is "$client: a refused watch gets no token" "64 no call" "$status $calls"
+  done
   printf '#!/bin/sh\nexit 3\n' >"$bin/github-app-token"
   run "${claude[@]}" "$bin/gh" pr view
   is "gh does not start without the token" "3 no call" "$status $calls"
@@ -304,15 +310,14 @@ measure_overhead() {
 
 group 1 test_refused >"$root/1" 2>&1 &
 group 2 test_passes >"$root/2" 2>&1 &
-group 3 test_client CLAUDECODE >"$root/3" 2>&1 &
-group 4 test_client CODEX_THREAD_ID >"$root/4" 2>&1 &
-group 5 test_client ANTIGRAVITY_CONVERSATION_ID >"$root/5" 2>&1 &
-group 6 test_person >"$root/6" 2>&1 &
-{ group 7 test_streams; group 7 test_message; group 7 test_repository; group 7 test_hostile; } >"$root/7" 2>&1 &
+group 3 test_person >"$root/3" 2>&1 &
+{ group 4 test_streams; group 4 test_message; group 4 test_repository; group 4 test_hostile; } >"$root/4" 2>&1 &
+for client in "${clients[@]}"; do group "$client" test_client "$client" >"$root/client-$client" 2>&1 & done
 wait
-group 8 test_real_gh >"$root/8" 2>&1 # Changes the home, so it runs alone.
-cat "$root"/[1-8]
-group 9 measure_overhead
-is "every test ran" 166 "$(cat "$root"/[1-8] | grep -cE '^(PASS|FAIL) ')" | tee "$root/9"
-echo "$(cat "$root"/[1-9] | grep -c '^PASS ') passed, $(cat "$root"/[1-9] | grep -c '^FAIL ') failed"
-! grep -q '^FAIL ' "$root"/[1-9]
+cat "$root"/client-* >"$root/5"
+group 6 test_real_gh >"$root/6" 2>&1 # Changes the home, so it runs alone.
+cat "$root"/[1-6]
+group 7 measure_overhead
+is "every test ran" 222 "$(cat "$root"/[1-6] | grep -cE '^(PASS|FAIL) ')" | tee "$root/7"
+echo "$(cat "$root"/[1-7] | grep -c '^PASS ') passed, $(cat "$root"/[1-7] | grep -c '^FAIL ') failed"
+! grep -q '^FAIL ' "$root"/[1-7]
