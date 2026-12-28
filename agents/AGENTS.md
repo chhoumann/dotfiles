@@ -55,6 +55,7 @@ When a step doesn't need my input, keep going, and put status notes in the same 
   - `observation unchanged` covers interactive elements only. Verify plain text changes with `get text` or a full `snapshot`.
   - Timing-sensitive scripts and strict output parsers can opt out with `AGENT_BROWSER_OBSERVE=0` or `--observe=false`. Never use `--no-observe`: it does not exist, and `type` enters it as text.
   - When a PR changes the layout, interaction, or motion of a web UI, attach a `walkthrough` MP4 of the final commit, published with `--publisher stash`. Static-only tweaks need screenshots; backend changes and typos need nothing.
+  - To sign in to a website, run `agent-browser auth login <name> --credential-provider deadbolt --url <sign-in page>` (Deadbolt `agent` vault only, `--item <title>` if several match), then always `agent-browser network requests --clear`, because the request log holds the password, and look at the page, because "Logged in" only means the form was sent. For one field at a time use `deadbolt-username`, then `deadbolt-password` and `deadbolt-code` with `--no-navigate`. Never print or type the password, record no HAR around a login, and stop and tell Christian at a passkey, an SMS or email code, or a CAPTCHA.
 
 ## Telemetry
 
