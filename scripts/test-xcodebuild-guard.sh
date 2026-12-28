@@ -1,0 +1,283 @@
+#!/usr/bin/env bash
+# Tests for the xcodebuild guard: an agent's -only-testing run that executes no test fails, and
+# everything else behaves as without the wrapper. xcodebuild is a stub that prints what Xcode 27.0
+# (27A266a) printed for the same selectors, so this also runs on Linux.
+# shellcheck disable=SC2016  # Child shells expand these.
+set -euo pipefail
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+root="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/xcodebuild-guard-test.XXXXXX")" && pwd -P)"
+echo "test files: $root"
+
+is() {
+  if [[ "$2" == "$3" ]]; then
+    printf 'PASS %s\n' "$1"
+  else
+    printf 'FAIL %s\n  expected: %s\n  got:      %s\n' "$1" "$2" "$3"
+  fi
+}
+
+# A home as ./install leaves it on macOS. In every shell, the startup files put ~/.vite-plus/bin
+# right after ~/.local/bin, so the stub there comes before /usr/bin/xcodebuild.
+home="$root/home"
+bin="$home/.local/bin"
+stub="$home/.vite-plus/bin"
+mkdir -p "$bin" "$stub"
+for file in zshenv zprofile zshrc bashrc bash_profile; do ln -s "$repo/$file" "$home/.$file"; done
+ln -s "$repo/scripts/xcodebuild" "$bin/xcodebuild"
+cat >"$stub/xcodebuild" <<'STUB'
+#!/bin/sh
+echo "$$" >"$XCODEBUILD_TEST_LOG.pid"
+{ printf '<%s>' "$@"; echo; } >>"$XCODEBUILD_TEST_LOG"
+
+xctest() {
+  s=s; [ "$1" -ne 1 ] || s=
+  printf "\t Executed %s test%s, with 0 failures (0 unexpected) in 0.00$1 (0.00$(($1 + 1))) seconds\n" "$1" "$s"
+}
+swift_testing() {
+  s=s; [ "$1" -ne 1 ] || s=
+  echo "✔ Test run with $1 test$s in 1 suite passed after 0.001 seconds."
+}
+
+# The XCTest and Swift Testing counts. Swift Testing reports only if one of its suites is selected.
+quiet=
+xctests=0
+swift_tests=
+case "$*" in *-only-testing*) ;; *) xctests=1 swift_tests=1 ;; esac
+for arg do
+  case "$arg" in
+    -quiet) quiet=1 ;;
+    *"Tests/SampleSwiftTests/swiftSample()") swift_tests=1 ;;
+    *Tests/SampleSwiftTests/*) swift_tests="${swift_tests:-0}" ;;
+    *Tests/SampleXCTests/testXCSample | *"Tests/SampleXCTests/testXCSample()") xctests=1 ;;
+  esac
+done
+case " $* " in
+  *" fail "*) xctest 0; exit 65 ;;
+  *" stderr "*) xctest 0 >&2; exit ;;
+  *" streams "*) cat; echo error >&2; printf 'no newline'; exit 7 ;;
+  *" live "*) echo started; until [ -e "$XCODEBUILD_TEST_LOG.go" ]; do sleep 0.02; done ;;
+  *" wait "*) trap 'exit 42' TERM; echo started; while :; do sleep 0.02; done ;;
+  *" test "* | *" test-without-building "*) ;;
+  *) echo "** BUILD SUCCEEDED **"; exit ;;
+esac
+[ -z "$quiet" ] || exit 0
+xctest "$xctests"
+[ -z "$swift_tests" ] || swift_testing "$swift_tests"
+echo "** TEST SUCCEEDED **"
+STUB
+chmod +x "$stub/xcodebuild"
+
+bash_bin="$(command -v bash)"
+zsh_bin="$(command -v zsh)"
+
+# Runs a group of tests with its own files, so that groups can run at the same time.
+group() {
+  local dir="$root/$1"
+  log="$dir/calls"
+  tmp="$dir/tmp"
+  out="$dir/out"
+  err="$dir/err"
+  mkdir -p "$tmp"
+  person=(env -i HOME="$home" TERM=dumb TMPDIR="$tmp" PATH="$bin:$stub:$PATH" XCODEBUILD_TEST_LOG="$log"
+    __NIXOS_SET_ENVIRONMENT_DONE=1)
+  claude=("${person[@]}" CLAUDECODE=1)
+  "$1" >"$dir/results" 2>&1
+}
+
+# This script's shebang, and the other shells that can be /bin/sh.
+interpreters=(/bin/sh "$bash_bin")
+! command -v dash >/dev/null || interpreters+=("$(command -v dash)")
+echo "interpreters: ${interpreters[*]}"
+
+run() {
+  : >"$log"
+  status=0
+  # The CPU limit ends a wrapper that runs itself forever.
+  output="$(ulimit -t 10 && "$@" </dev/null 2>&1)" || status=$?
+  calls="$(paste -sd' ' - <"$log")"
+}
+
+package=(-scheme ReproPkg -destination platform=macOS)
+
+# result <who...> -- <arguments>: prints each different result that the interpreters give, so
+# normally one: the exit status, whether the guard failed the run, and what the stub got.
+result() {
+  local interpreter who=()
+  while [[ "$1" != -- ]]; do who+=("$1"); shift; done
+  shift
+  for interpreter in "${interpreters[@]}"; do
+    run "${who[@]}" "$interpreter" "$bin/xcodebuild" "$@"
+    echo "$status $(grep -o 'failed by the agent guard: .*' <<<"$output" || echo 'no message') $calls$(ls "$tmp")"
+  done | sort -u
+}
+all() { printf '<%s>' "$@"; }
+
+# Without the guard: what a person gets, and the stub itself.
+unguarded() {
+  is "a person: $*" "0 no message $(all "$@")" "$(result "${person[@]}" -- "$@")"
+  run "${claude[@]}" "$stub/xcodebuild" "$@"
+  is "xcodebuild itself: $*" "0" "$status"
+}
+passes() {
+  unguarded "$@"
+  is "an agent passes: $*" "0 no message $(all "$@")" "$(result "${claude[@]}" -- "$@")"
+}
+fails() {
+  local message="$1"
+  shift
+  unguarded "$@"
+  is "an agent fails: $*" "64 failed by the agent guard: $message $(all "$@")" "$(result "${claude[@]}" -- "$@")"
+}
+no_tests="the selected run executed 0 tests."
+no_parens="it reported no test count, and the selector has no trailing ()."
+
+test_xcode_27() {
+  local swift=ReproTests/SampleSwiftTests xctest=ReproTests/SampleXCTests
+  passes test "${package[@]}"                                                      # baseline
+  fails "$no_tests" test "${package[@]}" "-only-testing:$swift/swiftSample"        # a
+  passes test "${package[@]}" "-only-testing:$swift/swiftSample()"                 # b
+  fails "$no_tests" test "${package[@]}" "-only-testing:$swift/doesNotExist"       # c
+  fails "$no_tests" test "${package[@]}" "-only-testing:$swift/doesNotExist()"     # d
+  passes test "${package[@]}" "-only-testing:$xctest/testXCSample"                 # e
+  passes test "${package[@]}" "-only-testing:$xctest/testXCSample()"               # f
+  fails "$no_tests" test "${package[@]}" "-only-testing:$xctest/testDoesNotExist"  # g
+  fails "$no_tests" test "${package[@]}" -only-testing:ReproTests/swiftSample      # h
+  fails "$no_tests" test "${package[@]}" "-only-testing:ReproTests/swiftSample()"  # i
+}
+
+test_arguments() {
+  local bare=ReproTests/SampleSwiftTests/swiftSample
+  fails "$no_tests" test "${package[@]}" -only-testing "$bare"
+  fails "$no_tests" test "${package[@]}" "-only-testing=$bare"
+  fails "$no_tests" "-only-testing:$bare" "${package[@]}" clean test
+  fails "$no_tests" test-without-building -xctestrun a.xctestrun "-only-testing:$bare"
+  fails "$no_tests" test -scheme test "-only-testing:$bare"
+  fails "$no_tests" test "-only-testing:$bare" -only-testing "$bare"
+  passes test "-only-testing:$bare" -only-testing "$bare()" # The first word has no match.
+  passes test "-only-testing:$bare" -only-testing:ReproTests/SampleXCTests/testXCSample
+  fails "$no_tests" test stderr "-only-testing:$bare"
+}
+
+test_no_summary() {
+  local selector
+  for selector in Tests/Suite/swiftSample Tests/Suite/_sample Tests/Outer/Inner/swiftSample; do
+    fails "$no_parens" test -quiet "-only-testing:$selector"
+  done
+  fails "$no_parens" test -quiet -only-testing Tests/Suite/swiftSample
+  for selector in Tests/Suite/testFoo 'Tests/Suite/testFoo()' 'Tests/Suite/swiftSample()' \
+    'Tests/Suite/swiftSample(value:)' Tests Tests/Suite Tests/Outer/Inner; do
+    passes test -quiet "-only-testing:$selector"
+  done
+  passes test -quiet -only-testing:Tests/Suite/one -only-testing:Tests/Suite/two
+}
+
+# straight <who...> -- <arguments>: the wrapper becomes xcodebuild, so the process stays the same.
+straight() {
+  local who=() pid name="a person"
+  while [[ "$1" != -- ]]; do who+=("$1"); shift; done
+  shift
+  [[ "${who[*]}" != *CLAUDECODE* ]] || name="an agent"
+  : >"$log"
+  "${who[@]}" "$bin/xcodebuild" "$@" >/dev/null 2>&1 &
+  pid=$!
+  wait "$pid" || true
+  is "straight through for $name: $*" "same process $(all "$@")" \
+    "$([[ "$(cat "$log.pid")" == "$pid" ]] && echo same process) $(cat "$log")"
+}
+
+test_straight_through() {
+  local bare=-only-testing:ReproTests/SampleSwiftTests/swiftSample
+  straight "${person[@]}" -- test "${package[@]}" "$bare"
+  straight "${claude[@]}" -- -version
+  straight "${claude[@]}" -- build "${package[@]}"
+  straight "${claude[@]}" -- build-for-testing "${package[@]}" "$bare"
+  straight "${claude[@]}" -- build-for-testing -scheme test "$bare"
+  straight "${claude[@]}" -- test "${package[@]}"
+  straight "${claude[@]}" -- test "${package[@]}" -skip-testing:ReproTests/SampleXCTests
+  straight "${claude[@]}" -- test "${package[@]}" -enumerate-tests "$bare"
+}
+
+test_status_and_streams() {
+  local interpreter signal status pid
+  local selected=(test "-only-testing:ReproTests/SampleSwiftTests/swiftSample()")
+  is "an agent gets the exit status of xcodebuild" "65 no message $(all "${selected[@]}" fail)" \
+    "$(result "${claude[@]}" -- "${selected[@]}" fail)"
+  for interpreter in "${interpreters[@]}"; do
+    status=0
+    printf 'in \0 put\n' | "${claude[@]}" "$interpreter" "$bin/xcodebuild" "${selected[@]}" streams >"$out" 2>"$err" || status=$?
+    is "$interpreter: stdin, stdout, stderr and the exit status are those of xcodebuild" "same, error, 7" \
+      "$(printf 'in \0 put\nno newline' | cmp - "$out" && echo same), $(cat "$err"), $status"
+
+    rm -f "$out"
+    "${claude[@]}" "$interpreter" "$bin/xcodebuild" "${selected[@]}" live >"$out" 2>&1 &
+    pid=$!
+    started "$pid"
+    is "$interpreter: output arrives while xcodebuild runs" "started" "$(cat "$out")"
+    : >"$log.go"
+    wait "$pid"
+    rm "$log.go"
+
+    for signal in TERM HUP; do
+      rm "$out"
+      "${claude[@]}" "$interpreter" "$bin/xcodebuild" "${selected[@]}" wait >"$out" 2>&1 &
+      pid=$!
+      started "$pid"
+      kill -"$signal" "$pid"
+      status=0
+      wait "$pid" || status=$?
+      is "$interpreter: SIG$signal ends xcodebuild and leaves no files" "42 started" "$status $(cat "$out")$(ls "$tmp")"
+    done
+  done
+}
+started() {
+  local tries=0
+  until [[ -s "$out" ]] || ! kill -0 "$1" 2>/dev/null || ((tries++ > 500)); do sleep 0.02; done
+}
+
+test_shells() {
+  local client mode shell
+  local command='xcodebuild test -only-testing:ReproTests/SampleSwiftTests/swiftSample; echo status=$?'
+  for client in CLAUDECODE CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID GEMINI_CLI CURSOR_AGENT \
+    COPILOT_CLI OPENCODE AI_AGENT ORCA_AGENT_SESSION_ID; do
+    run "${person[@]}" "$client=1" "$bash_bin" -c "$command"
+    is "$client: the guard is on" status=64 "$(grep status= <<<"$output")"
+  done
+  for mode in -c -lc -ic -lic; do
+    for shell in "$zsh_bin" "$bash_bin"; do
+      run "${claude[@]}" "$shell" "$mode" "$command"
+      is "an agent's ${shell##*/} $mode" status=64 "$(grep status= <<<"$output")"
+      run "${person[@]}" "$shell" "$mode" "$command"
+      is "a person's ${shell##*/} $mode" status=0 "$(grep status= <<<"$output")"
+    done
+  done
+}
+
+test_message() {
+  run "${claude[@]}" "$bash_bin" -c '"$0" test -only-testing:ReproTests/swiftSample 2>&1 >/dev/null' "$bin/xcodebuild"
+  is "the message on stderr" "xcodebuild: failed by the agent guard: the selected run executed 0 tests.
+Check the -only-testing selector. Without a match, xcodebuild still prints TEST SUCCEEDED.
+  Swift Testing needs the trailing (): -only-testing:'Target/Suite/testName()'
+  XCTest: -only-testing:Target/Class/testMethod" "$output"
+}
+
+test_real_xcodebuild() {
+  local copy="$root/copy" expected=0
+  mkdir "$copy"
+  cp "$repo/scripts/xcodebuild" "$copy/xcodebuild"
+  run "${claude[@]}" PATH="$bin:$repo/scripts:$copy:$bin:$copy:$stub:$PATH" xcodebuild -version
+  is "finds xcodebuild behind itself, its link and a copy" "0 <-version>" "$status $calls"
+  [[ -x /usr/bin/xcodebuild ]] || expected="127 xcodebuild is not installed"
+  run "${claude[@]}" PATH=/nonexistent "$bin/xcodebuild" -version
+  is "falls back to /usr/bin/xcodebuild" "$expected" "$status$([[ $status -eq 0 ]] || echo " $output")"
+}
+
+groups=(test_xcode_27 test_arguments test_no_summary test_straight_through test_status_and_streams
+  test_shells test_message test_real_xcodebuild)
+for name in "${groups[@]}"; do group "$name" & done
+wait
+results="$(for name in "${groups[@]}"; do cat "$root/$name/results"; done)"
+results+=$'\n'"$(is "every test ran" $((130 + 4 * ${#interpreters[@]})) "$(grep -cE '^(PASS|FAIL) ' <<<"$results")")"
+printf '%s\n' "$results"
+echo "$(grep -c '^PASS ' <<<"$results") passed, $(grep -c '^FAIL ' <<<"$results") failed"
+! grep -q '^FAIL ' <<<"$results"

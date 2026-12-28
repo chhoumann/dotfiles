@@ -1,0 +1,104 @@
+#!/bin/sh
+# Linked as ~/.local/bin/xcodebuild on macOS. xcodebuild prints "TEST SUCCEEDED" and exits with 0
+# even if no test matches -only-testing. In a coding agent's shell, such a run fails instead.
+
+# The real xcodebuild is the first one in PATH after this script, found the same way as in
+# scripts/gh. A PATH without it falls back to the shim that macOS always has.
+real=
+search="$PATH:/usr/bin"
+set -f
+IFS=:
+for dir in $search; do
+  # shellcheck disable=SC3013  # dash and the sh of macOS have -ef.
+  if [ "$dir/xcodebuild" -ef "$0" ]; then
+    real=
+  elif [ -z "$real" ] && [ -f "$dir/xcodebuild" ] && [ -x "$dir/xcodebuild" ]; then
+    real="$dir/xcodebuild"
+  fi
+done
+unset IFS
+
+if [ -z "$real" ]; then
+  echo "xcodebuild is not installed" >&2
+  exit 127
+fi
+
+# What each agent sets in the shells it starts, as in scripts/gh.
+agent="${CLAUDECODE-}${CODEX_THREAD_ID-}${ANTIGRAVITY_CONVERSATION_ID-}${GEMINI_CLI-}${CURSOR_AGENT-}"
+agent="$agent${COPILOT_CLI-}${OPENCODE-}${AI_AGENT-}${ORCA_AGENT_SESSION_ID-}"
+[ -n "$agent" ] || exec "$real" "$@"
+
+runs_tests=
+selectors=0
+selector=
+previous=
+for arg do
+  case "$previous" in
+    -only-testing)
+      selectors=$((selectors + 1))
+      selector="$arg"
+      previous=
+      continue
+      ;;
+    -scheme | -target | -configuration | -testPlan) # Its value can be named "test".
+      previous=
+      continue
+      ;;
+  esac
+  previous="$arg"
+  case "$arg" in
+    test | test-without-building) runs_tests=1 ;;
+    -only-testing[:=]*)
+      selectors=$((selectors + 1))
+      selector="${arg#-only-testing?}"
+      ;;
+    -enumerate-tests | -dry-run | -n) exec "$real" "$@" ;; # These run no tests on purpose.
+  esac
+done
+if [ -z "$runs_tests" ] || [ "$selectors" -eq 0 ]; then exec "$real" "$@"; fi
+
+refuse() {
+  {
+    echo "xcodebuild: failed by the agent guard: $1"
+    echo "Check the -only-testing selector. Without a match, xcodebuild still prints TEST SUCCEEDED."
+    echo "  Swift Testing needs the trailing (): -only-testing:'Target/Suite/testName()'"
+    echo "  XCTest: -only-testing:Target/Class/testMethod"
+  } >&2
+  exit 64 # EX_USAGE. xcodebuild itself exits with 65 when a test fails.
+}
+
+# Copy both streams while they pass through. xcodebuild runs in the background because only then
+# can this shell forward a signal, and it gets its stdin back, which sh takes from such a command.
+logs="$(mktemp -d)" || exit
+trap 'rm -rf "$logs"' EXIT
+mkfifo "$logs/stdout" "$logs/stderr" || exit
+tee "$logs/stdout.log" <"$logs/stdout" &
+tee "$logs/stderr.log" <"$logs/stderr" >&2 &
+exec 3<&0
+"$real" "$@" <&3 3<&- >"$logs/stdout" 2>"$logs/stderr" &
+pid=$!
+trap 'kill -TERM "$pid" 2>/dev/null' HUP INT TERM
+wait "$pid"
+status=$?
+while kill -0 "$pid" 2>/dev/null; do # A signal ended wait, but not yet xcodebuild.
+  wait "$pid"
+  status=$?
+done
+wait # For the rest of the output.
+[ "$status" -eq 0 ] || exit "$status"
+
+# Whether XCTest or Swift Testing reported a number of tests that matches the pattern.
+reported() { LC_ALL=C grep -aqE "(Executed|Test run with) $1 tests?[ ,]" "$logs/stdout.log" "$logs/stderr.log"; }
+
+if reported '[1-9][0-9]*'; then exit 0; fi
+if reported 0; then refuse "the selected run executed 0 tests."; fi
+
+# No summary, for example with -quiet. Only one kind of selector is known to match nothing: a
+# Swift Testing function without (). An XCTest method starts with "test", and a nested suite with
+# a capital letter.
+[ "$selectors" -eq 1 ] || exit 0
+case "$selector" in */*/*) ;; *) exit 0 ;; esac
+case "${selector##*/}" in
+  test* | *")") ;;
+  [[:lower:]_]*) refuse "it reported no test count, and the selector has no trailing ()." ;;
+esac
