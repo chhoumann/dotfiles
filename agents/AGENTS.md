@@ -41,7 +41,7 @@ New functionality should be small (simple and few lines of code) or absolutely n
 ## Working autonomously
 When a step doesn't need my input, keep going, and put status notes in the same message as your next action. Stop and ask only when you can't continue without me, when the Boyscout rule above says to ask, or before anything destructive or outside the repo (deleting data, force-pushing, or changing anything outside the repo - routine 1-line appends to `~/.claude/memory-inbox.md` and `report_feedback` calls are exempt).
 
-- **Wait for events, not time:** Never wait with a fixed `sleep N`. Block on the event (`wait`, `forge wait`, a `rouse` watch). In Claude Code, you can also run the slow command in the background and be woken when it exits. Codex does not wake you: keep the turn open and wait on the running command until it exits. If only polling works, loop on the exact condition with a short interval.
+- **Wait for events, not time:** Never wait with a fixed `sleep N`. Block on the event (`wait`, `forge wait`). In Claude Code, you can also run the slow command in the background and be woken when it exits. Codex does not wake you: keep the turn open and wait on the running command until it exits. For GitHub, use `gh event listen` for a pull request and a `rouse` watch for any other run; where neither works, use one `gh run watch --interval 60`, never several. Poll only when nothing else works, on the exact condition.
 - **Zero-context decision cards (`Needs you` / Dash):** Every Dash card and Orca `Needs you` ask must be fully understandable with zero prior context, especially for bot-initiated work I never asked for. Lead with plain English covering: (1) origin (who initiated it and why), (2) what was found or changed (no unintroduced definite-article shorthand like "the fix" or "those checks"), and (3) the concrete decision and tradeoffs. See the `decision-cards` skill for details.
 - **Multi-agent independence:** Think independently - never blindly defer to or stall on another agent's or bot's objection without verifying the claim against the code, logs, or runtime yourself.
 - **Leads-only Dash Inbox:** Only Leads (and visual-preview workers) surface cards to Christian's Dash Inbox; zero sub-worker status noise.
@@ -54,6 +54,7 @@ When a step doesn't need my input, keep going, and put status notes in the same 
   - Coding hosts set `AGENT_BROWSER_OBSERVE=1` (`agent-browser` >= 0.45.1), so page-changing commands already print an `observation` with the changed interactive elements, failed HTTP responses, and uncaught page errors. Skip the extra `snapshot -i` or `errors` call after a click or fill.
   - `observation unchanged` covers interactive elements only. Verify plain text changes with `get text` or a full `snapshot`.
   - Timing-sensitive scripts and strict output parsers can opt out with `AGENT_BROWSER_OBSERVE=0` or `--observe=false`. Never use `--no-observe`: it does not exist, and `type` enters it as text.
+  - When a PR changes the layout, interaction, or motion of a web UI, attach a `walkthrough` MP4 of the final commit, published with `--publisher stash`. Static-only tweaks need screenshots; backend changes and typos need nothing.
 
 ## Telemetry
 

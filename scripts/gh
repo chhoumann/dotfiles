@@ -144,7 +144,11 @@ refuse_fast_watch() {
   exit 64
 }
 
-[ -z "${CLAUDECODE-}${CODEX_THREAD_ID-}${ANTIGRAVITY_CONVERSATION_ID-}" ] || refuse_fast_watch "$@"
+# What each agent sets in the shells it starts. AI_AGENT is shared by several, and
+# ORCA_AGENT_SESSION_ID covers every agent in Orca, but not a person's Orca terminal.
+agent="${CLAUDECODE-}${CODEX_THREAD_ID-}${ANTIGRAVITY_CONVERSATION_ID-}${GEMINI_CLI-}${CURSOR_AGENT-}"
+agent="$agent${COPILOT_CLI-}${OPENCODE-}${AI_AGENT-}${ORCA_AGENT_SESSION_ID-}"
+[ -z "$agent" ] || refuse_fast_watch "$@"
 
 # The real gh is the first one in PATH after this script. Looking only further on means that this
 # never loops with another wrapper. Apps on macOS and git's credential helper can have a PATH
