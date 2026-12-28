@@ -133,6 +133,12 @@
           relink: true
           force: true
           if: '[ "$(uname -s)" = Darwin ]'
+      ~/.local/bin/xcodebuild:
+          path: scripts/xcodebuild
+          create: true
+          relink: true
+          force: true
+          if: '[ "$(uname -s)" = Darwin ]'
       ~/.config/rex/init.lua:
           path: config/rex/init.lua
           create: true

@@ -162,6 +162,8 @@ On every host, `pkill` and `killall` in `~/.local/bin` also guard the shells of 
 
 In the same shells, and in those of Gemini CLI, Cursor, Copilot CLI, OpenCode, Orca agent sessions and any agent that sets `AI_AGENT`, the `gh` wrapper in `~/.local/bin` refuses `gh pr checks --watch` and `gh run watch` unless `--interval` is 60 seconds or more, because all agents share one GitHub API limit. It exits with 64 before it calls GitHub, and prints the `gh event listen` or `rouse watch` command to use instead.
 
+On macOS, in the same shells as `gh`, the `xcodebuild` wrapper in `~/.local/bin` fails a `test` or `test-without-building` run with `-only-testing` that executed no test, because `xcodebuild` itself reports `TEST SUCCEEDED` and exits with 0. The wrapper exits with 64 and names the right selectors: Swift Testing needs a trailing `()`, as in `-only-testing:'Target/Suite/testName()'`, and XCTest is `Target/Class/testMethod`. If `xcodebuild` printed no test count, for example with `-quiet`, only a single selector of a Swift Testing function without `()` fails. It does not cover `/usr/bin/xcodebuild`, `xcrun xcodebuild`, or tools that call them.
+
 ### Agent host health
 
 `agent-host-doctor` checks the host, agent policy, environment and logins without printing secrets. `--json` gives the same report as JSON. On macOS, `./scripts/doctor.sh` checks the Homebrew and dotfiles setup and then runs it.
