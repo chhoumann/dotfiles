@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tests for the xcodebuild guard: an agent's -only-testing run that executes no test fails, and
-# everything else behaves as without the wrapper. xcodebuild is a stub that prints what Xcode 27.0
-# (27A266a) printed for the same selectors, so this also runs on Linux.
+# Tests for the xcodebuild wrapper: an agent's -only-testing run that executes no test fails, an
+# agent's call that resolves packages gets -packageAuthorizationProvider netrc, and everything else
+# behaves as without the wrapper. xcodebuild is a stub that prints what Xcode 27.0 (27A266a) printed
+# for the same selectors, so this also runs on Linux.
 # shellcheck disable=SC2016  # Child shells expand these.
 set -euo pipefail
 
@@ -113,6 +114,9 @@ result() {
 }
 all() { printf '<%s>' "$@"; }
 
+# What the wrapper puts before an agent's arguments. "netrc= passes ..." expects nothing there.
+netrc="$(all -packageAuthorizationProvider netrc)"
+
 # Without the guard: what a person gets, and the stub itself.
 unguarded() {
   is "a person: $*" "0 no message $(all "$@")" "$(result "${person[@]}" -- "$@")"
@@ -121,13 +125,13 @@ unguarded() {
 }
 passes() {
   unguarded "$@"
-  is "an agent passes: $*" "0 no message $(all "$@")" "$(result "${claude[@]}" -- "$@")"
+  is "an agent passes: $*" "0 no message $netrc$(all "$@")" "$(result "${claude[@]}" -- "$@")"
 }
 fails() {
   local message="$1"
   shift
   unguarded "$@"
-  is "an agent fails: $*" "64 failed by the agent guard: $message $(all "$@")" "$(result "${claude[@]}" -- "$@")"
+  is "an agent fails: $*" "64 failed by the agent guard: $message $netrc$(all "$@")" "$(result "${claude[@]}" -- "$@")"
 }
 no_tests="the selected run executed 0 tests."
 no_parens="it reported no test count, and the selector has no trailing ()."
@@ -151,7 +155,7 @@ test_arguments() {
   fails "$no_tests" test "${package[@]}" -only-testing "$bare"
   fails "$no_tests" test "${package[@]}" "-only-testing=$bare"
   fails "$no_tests" "-only-testing:$bare" "${package[@]}" clean test
-  fails "$no_tests" test-without-building -xctestrun a.xctestrun "-only-testing:$bare"
+  netrc='' fails "$no_tests" test-without-building -xctestrun a.xctestrun "-only-testing:$bare"
   fails "$no_tests" test -scheme test "-only-testing:$bare"
   fails "$no_tests" test "-only-testing:$bare" -only-testing "$bare"
   passes test "-only-testing:$bare" -only-testing "$bare()" # The first word has no match.
@@ -174,22 +178,22 @@ test_no_summary() {
 
 # straight <who...> -- <arguments>: the wrapper becomes xcodebuild, so the process stays the same.
 straight() {
-  local who=() pid name="a person"
+  local who=() pid name="a person" added=
   while [[ "$1" != -- ]]; do who+=("$1"); shift; done
   shift
-  [[ "${who[*]}" != *CLAUDECODE* ]] || name="an agent"
+  [[ "${who[*]}" != *CLAUDECODE* ]] || name="an agent" added="$netrc"
   : >"$log"
   "${who[@]}" "$bin/xcodebuild" "$@" >/dev/null 2>&1 &
   pid=$!
   wait "$pid" || true
-  is "straight through for $name: $*" "same process $(all "$@")" \
+  is "straight through for $name: $*" "same process $added$(all "$@")" \
     "$([[ "$(cat "$log.pid")" == "$pid" ]] && echo same process) $(cat "$log")"
 }
 
 test_straight_through() {
   local bare=-only-testing:ReproTests/SampleSwiftTests/swiftSample
   straight "${person[@]}" -- test "${package[@]}" "$bare"
-  straight "${claude[@]}" -- -version
+  netrc='' straight "${claude[@]}" -- -version
   straight "${claude[@]}" -- build "${package[@]}"
   straight "${claude[@]}" -- build-for-testing "${package[@]}" "$bare"
   straight "${claude[@]}" -- build-for-testing -scheme test "$bare"
@@ -198,10 +202,47 @@ test_straight_through() {
   straight "${claude[@]}" -- test "${package[@]}" -enumerate-tests "$bare"
 }
 
+# passes and fails also check that a person's arguments stay the same.
+test_package_provider() {
+  local call choice option
+  is "an agent: no arguments" "0 no message $netrc" "$(result "${claude[@]}" --)"
+  passes "${package[@]}" # The default action is build.
+  for call in build build-for-testing analyze archive test docbuild install \
+    -resolvePackageDependencies -showBuildSettings -showdestinations -showTestPlans -list; do
+    passes "$call" "${package[@]}"
+  done
+  passes clean build
+  passes build clean
+  passes clean -resolvePackageDependencies
+  passes test-without-building build
+  passes test -dry-run -only-testing:Tests/Suite/swiftSample
+
+  for call in -version -usage -help -license -checkFirstLaunchStatus -runFirstLaunch -showsdks \
+    -exportArchive -exportNotarizedApp -create-xcframework -exportLocalizations \
+    -importLocalizations -downloadAllPlatforms clean test-without-building; do
+    netrc='' passes "$call"
+  done
+  for option in -downloadPlatform -downloadComponent -importPlatform -find-executable -find-library; do
+    netrc='' passes "$option" name
+  done
+  netrc='' passes clean test-without-building "${package[@]}"
+  netrc='' passes clean -derivedDataPath build
+
+  for choice in keychain netrc; do
+    netrc='' passes build -packageAuthorizationProvider "$choice"
+    netrc='' passes -packageAuthorizationProvider "$choice" -resolvePackageDependencies
+    netrc='' fails "$no_tests" test -packageAuthorizationProvider "$choice" -only-testing:Tests/none
+  done
+  passes build -packageAuthorizationProvider=netrc # To xcodebuild, this is a build setting.
+  for option in -scheme -derivedDataPath -only-testing; do
+    passes build "$option" -packageAuthorizationProvider
+  done
+}
+
 test_status_and_streams() {
   local interpreter signal status pid
   local selected=(test "-only-testing:ReproTests/SampleSwiftTests/swiftSample()")
-  is "an agent gets the exit status of xcodebuild" "65 no message $(all "${selected[@]}" fail)" \
+  is "an agent gets the exit status of xcodebuild" "65 no message $netrc$(all "${selected[@]}" fail)" \
     "$(result "${claude[@]}" -- "${selected[@]}" fail)"
   for interpreter in "${interpreters[@]}"; do
     status=0
@@ -272,12 +313,12 @@ test_real_xcodebuild() {
   is "falls back to /usr/bin/xcodebuild" "$expected" "$status$([[ $status -eq 0 ]] || echo " $output")"
 }
 
-groups=(test_xcode_27 test_arguments test_no_summary test_straight_through test_status_and_streams
-  test_shells test_message test_real_xcodebuild)
+groups=(test_xcode_27 test_arguments test_no_summary test_straight_through test_package_provider
+  test_status_and_streams test_shells test_message test_real_xcodebuild)
 for name in "${groups[@]}"; do group "$name" & done
 wait
 results="$(for name in "${groups[@]}"; do cat "$root/$name/results"; done)"
-results+=$'\n'"$(is "every test ran" $((130 + 4 * ${#interpreters[@]})) "$(grep -cE '^(PASS|FAIL) ' <<<"$results")")"
+results+=$'\n'"$(is "every test ran" $((281 + 4 * ${#interpreters[@]})) "$(grep -cE '^(PASS|FAIL) ' <<<"$results")")"
 printf '%s\n' "$results"
 echo "$(grep -c '^PASS ' <<<"$results") passed, $(grep -c '^FAIL ' <<<"$results") failed"
 ! grep -q '^FAIL ' <<<"$results"

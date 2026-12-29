@@ -1,6 +1,9 @@
 #!/bin/sh
-# Linked as ~/.local/bin/xcodebuild on macOS. xcodebuild prints "TEST SUCCEEDED" and exits with 0
-# even if no test matches -only-testing. In a coding agent's shell, such a run fails instead.
+# Linked as ~/.local/bin/xcodebuild on macOS. Changes two things in a coding agent's shell:
+# - xcodebuild prints "TEST SUCCEEDED" and exits with 0 even if no test matches -only-testing. Such
+#   a run fails instead.
+# - To download a package's binary, xcodebuild looks for a login in the keychain, and waits forever
+#   for a password dialog that no agent can answer. It looks in ~/.netrc instead, which may be missing.
 
 # The real xcodebuild is the first one in PATH after this script, found the same way as in
 # scripts/gh. A PATH without it falls back to the shim that macOS always has.
@@ -28,7 +31,16 @@ agent="${CLAUDECODE-}${CODEX_THREAD_ID-}${ANTIGRAVITY_CONVERSATION_ID-}${GEMINI_
 agent="$agent${COPILOT_CLI-}${OPENCODE-}${AI_AGENT-}${ORCA_AGENT_SESSION_ID-}"
 [ -n "$agent" ] || exec "$real" "$@"
 
+# A call gets the netrc provider unless it
+# - chooses a provider itself,
+# - has an option that only prints information, maintains Xcode, packages finished builds or handles
+#   localizations, or
+# - has only the actions clean and test-without-building. Without any action, xcodebuild builds.
+provider=
+resolves=
+offline=
 runs_tests=
+runs_nothing=
 selectors=0
 selector=
 previous=
@@ -40,7 +52,12 @@ for arg do
       previous=
       continue
       ;;
-    -scheme | -target | -configuration | -testPlan) # Its value can be named "test".
+    # Its value can be named like an action, such as "test" or "build".
+    -scheme | -target | -configuration | -testPlan | -project | -workspace | -xcconfig | \
+      -toolchain | -derivedDataPath | -archivePath | -exportPath | -resultBundlePath | \
+      -resultStreamPath | -testProductsPath | -clonedSourcePackagesDirPath | -packageCachePath | \
+      -skip-testing | -only-test-configuration | -skip-test-configuration | \
+      -packageAuthorizationProvider)
       previous=
       continue
       ;;
@@ -52,10 +69,25 @@ for arg do
       selectors=$((selectors + 1))
       selector="${arg#-only-testing?}"
       ;;
-    -enumerate-tests | -dry-run | -n) exec "$real" "$@" ;; # These run no tests on purpose.
+    -enumerate-tests | -dry-run | -n) runs_nothing=1 ;; # These run no tests on purpose.
+    -packageAuthorizationProvider) provider=1 ;;
+    -version | -usage | -help | -license | -showsdks | -find-executable | -find-library | \
+      -checkFirstLaunchStatus | -runFirstLaunch | -downloadPlatform | -downloadAllPlatforms | \
+      -downloadComponent | -importPlatform | -exportArchive | -exportNotarizedApp | \
+      -create-xcframework | -exportLocalizations | -importLocalizations) exec "$real" "$@" ;;
+  esac
+  case "$arg" in
+    clean | test-without-building) offline=1 ;;
+    build | build-for-testing | analyze | archive | test | docbuild | install | \
+      -resolvePackageDependencies | -showBuildSettings | -showdestinations | -showTestPlans | \
+      -list) resolves=1 ;;
   esac
 done
-if [ -z "$runs_tests" ] || [ "$selectors" -eq 0 ]; then exec "$real" "$@"; fi
+if [ -z "$provider" ] && { [ -n "$resolves" ] || [ -z "$offline" ]; }; then
+  # Two arguments, because xcodebuild takes -packageAuthorizationProvider=netrc for a build setting.
+  set -- -packageAuthorizationProvider netrc "$@"
+fi
+if [ -n "$runs_nothing" ] || [ -z "$runs_tests" ] || [ "$selectors" -eq 0 ]; then exec "$real" "$@"; fi
 
 refuse() {
   {
