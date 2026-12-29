@@ -80,5 +80,10 @@ check "second sync succeeds" run
 check "second sync keeps Claude settings" cmp "$home/claude.first" "$home/.claude/settings.json"
 check "second sync keeps Codex config" cmp "$home/codex.first" "$home/.codex/config.toml"
 
+new_home longer
+echo '{"cleanupPeriodDays": 3650}' >"$home/.claude/settings.json"
+check "home with longer retention syncs" run
+check "longer Claude retention survives" claude '.cleanupPeriodDays == 3650'
+
 printf 'test files: %s\n' "$root"
 ((failures == 0))

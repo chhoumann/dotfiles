@@ -8,7 +8,7 @@ DOTFILES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # The repo file is a baseline, not the live file: Claude Code and hook
 # installers also write to ~/.claude/settings.json, so we merge: baseline
 # wins for the keys it defines, while machine-local keys not in the baseline
-# (such as `hooks`) survive. `permissions.allow` is intentionally reset to
+# (such as `hooks`) and a longer transcript retention survive. `permissions.allow` is intentionally reset to
 # the repo baseline on every run so dotfiles stays the single source of truth
 # across Linux hosts without silent per-machine drift.
 mkdir -p "$HOME/.claude"
@@ -19,6 +19,7 @@ if [[ -s "$claude_settings" ]]; then
       .[0] as $local | .[1] as $baseline |
       ($local * $baseline)
       | .attribution = $baseline.attribution
+      | .cleanupPeriodDays = ([$local, $baseline] | map(.cleanupPeriodDays | numbers) | max)
       | if ($baseline.permissions | type == "object") and ($baseline.permissions | has("allow")) then
           .permissions.allow = $baseline.permissions.allow
         elif (.permissions | type == "object") then
