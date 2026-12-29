@@ -8,7 +8,6 @@
 # Taps
 tap "chhoumann/tap"
 tap "chhoumann/wribe"
-tap "openclaw/tap"
 tap "jnsahaj/lumen"
 tap "steipete/tap"
 tap "mobai-app/tap" if OS.mac? && Hardware::CPU.arm?
@@ -38,7 +37,6 @@ brew "ast-grep"         # Code search/lint/rewrite
 brew "git-delta"        # Better git diffs
 brew "gh"               # GitHub CLI
 brew "git"              # Version control
-brew "openclaw/tap/gogcli", trusted: true # Google CLI (gog)
 brew "jnsahaj/lumen/lumen", trusted: true # AI git diffs (ld)
 brew "graphviz"         # Graph visualization
 brew "hyperfine"        # CLI benchmarking
