@@ -243,8 +243,8 @@
         description: Sync the npm release-age policy
         stdout: true
         stderr: true
-      - command: ./scripts/bootstrap/sync-gemini-settings.sh
-        description: Keep Gemini CLI sessions for a year
+      - command: ./scripts/bootstrap/sync-agent-history.sh
+        description: Keep Claude Code, Codex and Gemini CLI history
         stdout: true
         stderr: true
       - command: ./scripts/setup-atuin-mcp.sh

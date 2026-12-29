@@ -22,7 +22,6 @@ new_home() {
   mkdir -p "$home/.claude" "$home/.codex"
 }
 run() { HOME="$home" "$scripts/bootstrap/sync-agent-settings.sh" >"$home/out" 2>&1; }
-refuses() { ! run; }
 
 claude() { jq -e "$1" "$home/.claude/settings.json"; }
 py=python3
@@ -74,36 +73,12 @@ TOML
 check "existing home syncs" run
 check "short Claude retention is raised" claude '.cleanupPeriodDays == 365'
 check "local Claude hooks survive next to the guard" hooks_are "$other_hooks"
-check "Codex history is added" keeps_history
 check "local Codex keys survive" codex 'c["model"] == "local-model" and c["features"] == {"goals": False}'
 cp "$home/.claude/settings.json" "$home/claude.first"
 cp "$home/.codex/config.toml" "$home/codex.first"
 check "second sync succeeds" run
 check "second sync keeps Claude settings" cmp "$home/claude.first" "$home/.claude/settings.json"
 check "second sync keeps Codex config" cmp "$home/codex.first" "$home/.codex/config.toml"
-
-new_home capped
-cat >"$home/.codex/config.toml" <<'TOML'
-[history]
-max_bytes = 1048576
-persistence = "none"
-
-# keep this comment
-[mcp_servers.other]
-command = "other"
-max_bytes = 5
-TOML
-check "capped home syncs" run
-check "Codex history cap is removed" keeps_history
-check "other tables survive" codex 'c["mcp_servers"]["other"] == {"command": "other", "max_bytes": 5}'
-check "comments survive" grep -qx '# keep this comment' "$home/.codex/config.toml"
-
-new_home inline
-echo 'history = { persistence = "none" }' >"$home/.codex/config.toml"
-cp "$home/.codex/config.toml" "$home/before.toml"
-check "inline history is refused" refuses
-check "refusal names the fix" grep -q 'into a \[history\] table' "$home/out"
-check "refusal keeps the Codex config" cmp "$home/before.toml" "$home/.codex/config.toml"
 
 printf 'test files: %s\n' "$root"
 ((failures == 0))

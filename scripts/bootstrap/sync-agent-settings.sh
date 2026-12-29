@@ -53,8 +53,7 @@ if [[ ! -f "$codex_config" ]]; then
   echo "installed codex config baseline"
 else
   # Codex may add runtime-owned settings to this file. Converge only the
-  # policy keys that define the safe automatic mode and the history retention,
-  # and preserve the rest.
+  # policy keys that define the safe automatic mode and preserve the rest.
   python3 - "$DOTFILES_DIR/codex/config.linux.toml" "$codex_config" <<'PY'
 import re
 import sys
@@ -78,32 +77,7 @@ for key in managed:
         offset = section.start() if section else len(live)
         live = live[:offset].rstrip() + "\n" + replacement + "\n\n" + live[offset:].lstrip()
 
-# Split into the top-level keys followed by one block per table header.
-def tables(text: str) -> list[str]:
-    return re.split(r"(?m)^(?=[ \t]*\[)", text)
-
-
-is_history = re.compile(r"[ \t]*\[[ \t]*history[ \t]*\]")
-persistence = re.search(
-    r"(?m)^persistence\s*=.*$",
-    next(filter(is_history.match, tables(baseline)), ""),
-)
-if persistence is None:
-    raise SystemExit("missing history.persistence in Codex baseline")
-
-blocks = tables(live)
-if re.search(r"(?m)^[ \t]*history[ \t]*[.=]", blocks[0]):
-    raise SystemExit(f"{live_path}: move the inline history settings into a [history] table")
-for index, block in enumerate(blocks):
-    if is_history.match(block):
-        header, _, rest = block.partition("\n")
-        rest = re.sub(r"(?m)^[ \t]*(persistence|max_bytes)[ \t]*=.*\n?", "", rest)
-        blocks[index] = f"{header}\n{persistence.group(0)}\n{rest}"
-        break
-else:
-    blocks[-1] = blocks[-1].rstrip() + f"\n\n[history]\n{persistence.group(0)}\n"
-
-live_path.write_text("".join(blocks))
+live_path.write_text(live)
 PY
-  echo "converged managed Codex policy and history keys"
+  echo "converged managed Codex policy keys"
 fi
