@@ -166,6 +166,8 @@ On macOS, in the same shells as `gh`, the `xcodebuild` wrapper in `~/.local/bin`
 
 The same wrapper adds `-packageAuthorizationProvider netrc` to an agent's calls that open a project, even for `clean`, because `xcodebuild` then resolves packages. It otherwise looks for a login in the keychain and can hang on a password dialog when it downloads a binary package. Logins for private downloads over HTTPS then come from `~/.netrc`, which may be missing. Pass `-packageAuthorizationProvider keychain` to use the keychain anyway. Calls that open no project, such as `-version`, `-downloadPlatform` and `-exportArchive`, stay the same.
 
+It also adds `-collect-test-diagnostics never` to an agent's `test` and `test-without-building` runs, because `xcodebuild` can otherwise collect Simulator diagnostics for minutes after a failed test. The error, the crash message, the test logs and the crash report in `~/Library/Logs/DiagnosticReports` stay. Pass `-collect-test-diagnostics on-failure` to get the Simulator logs in the `.xcresult`.
+
 The wrapper does not cover `/usr/bin/xcodebuild`, `xcrun xcodebuild`, or tools that call them.
 
 ### Agent host health

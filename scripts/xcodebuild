@@ -1,9 +1,11 @@
 #!/bin/sh
-# Linked as ~/.local/bin/xcodebuild on macOS. Changes two things in a coding agent's shell:
+# Linked as ~/.local/bin/xcodebuild on macOS. Changes three things in a coding agent's shell:
 # - xcodebuild prints "TEST SUCCEEDED" and exits with 0 even if no test matches -only-testing. Such
 #   a run fails instead.
 # - To download a package's binary, xcodebuild looks for a login in the keychain, and waits forever
 #   for a password dialog that no agent can answer. It looks in ~/.netrc instead, which may be missing.
+# - After a failed test, xcodebuild can collect Simulator diagnostics for minutes. It collects none.
+#   The error, the crash message, the test logs and the crash report of macOS stay.
 
 # The real xcodebuild is the first one in PATH after this script, found the same way as in
 # scripts/gh. A PATH without it falls back to the shim that macOS always has.
@@ -33,8 +35,9 @@ agent="$agent${COPILOT_CLI-}${OPENCODE-}${AI_AGENT-}${ORCA_AGENT_SESSION_ID-}"
 
 # Every call gets the netrc provider, because xcodebuild resolves packages whenever it opens a
 # project, even for clean. The exceptions are a call that chooses a provider itself, and the options
-# below that open no project.
+# below that open no project. A test run collects no diagnostics, unless it chooses that itself.
 provider=
+diagnostics=
 runs_tests=
 runs_nothing=
 selectors=0
@@ -53,7 +56,7 @@ for arg do
       -toolchain | -derivedDataPath | -archivePath | -exportPath | -resultBundlePath | \
       -resultStreamPath | -testProductsPath | -clonedSourcePackagesDirPath | -packageCachePath | \
       -skip-testing | -only-test-configuration | -skip-test-configuration | \
-      -packageAuthorizationProvider)
+      -packageAuthorizationProvider | -collect-test-diagnostics)
       previous=
       continue
       ;;
@@ -67,15 +70,18 @@ for arg do
       ;;
     -enumerate-tests | -dry-run | -n) runs_nothing=1 ;; # These run no tests on purpose.
     -packageAuthorizationProvider) provider=1 ;;
+    -collect-test-diagnostics) diagnostics=1 ;;
     -version | -usage | -help | -license | -showsdks | -find-executable | -find-library | \
       -checkFirstLaunchStatus | -runFirstLaunch | -downloadPlatform | -downloadAllPlatforms | \
       -downloadComponent | -importPlatform | -showComponent | -deleteComponent | \
       -exportArchive | -exportNotarizedApp | -create-xcframework | -convert) exec "$real" "$@" ;;
   esac
 done
+[ -z "$runs_nothing" ] || runs_tests=
+[ -z "$runs_tests" ] || [ -n "$diagnostics" ] || set -- -collect-test-diagnostics never "$@"
 # Two arguments, because xcodebuild takes -packageAuthorizationProvider=netrc for a user default.
 [ -n "$provider" ] || set -- -packageAuthorizationProvider netrc "$@"
-if [ -n "$runs_nothing" ] || [ -z "$runs_tests" ] || [ "$selectors" -eq 0 ]; then exec "$real" "$@"; fi
+if [ -z "$runs_tests" ] || [ "$selectors" -eq 0 ]; then exec "$real" "$@"; fi
 
 refuse() {
   {
