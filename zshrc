@@ -39,6 +39,7 @@ start_zellij() {
     [[ $- == *i* ]] || return 0
     [[ -t 0 && -t 1 ]] || return 0
     [[ "${TERM_PROGRAM-}" == "ghostty" ]] || return 0
+    _dotfiles_in_orca && return 0
     [[ -z "$ZELLIJ" && -z "$TMUX" ]] || return 0
     command -v zellij >/dev/null 2>&1 || return 0
 
