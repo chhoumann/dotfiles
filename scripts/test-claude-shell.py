@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the shell that Claude Code gives to agents (shell/claude-env.sh).
+"""Tests for the shell that Claude Code gives to agents (shell/claude-shell.sh).
 
 Runs scripted Bash calls in fresh sessions of the installed Claude Code, because it builds that
 shell itself. A local server plays the model, so no request leaves this machine.
@@ -21,16 +21,14 @@ MACOS = sys.platform == "darwin"
 CLAUDE = shutil.which("claude") or sys.exit("claude is not on PATH")
 
 
-def run_session(shell, commands):
-    """Return the (failed, output) of each command, run as Bash calls in one session."""
+def run_session(shell, calls, repo=REPO):
+    """Return the (failed, output) of each Bash call, run in one session with repo's dotfiles."""
     root = Path(tempfile.mkdtemp(prefix="claude-shell-test.")).resolve()
     home, work = root / "home", root / "work"
     (work / "apps/x").mkdir(parents=True)
     home.mkdir()
     for name in ("zshenv", "zprofile", "zshrc", "bashrc"):
-        (home / f".{name}").symlink_to(REPO / name)
-    (work / "scripts").mkdir()
-    (work / "scripts/x").write_text("from git\n")
+        (home / f".{name}").symlink_to(repo / name)
     (work / "kept").write_text("needle\n")
     (work / "ignored.log").write_text("needle\n")
     (work / ".gitignore").write_text("*.log\n")
@@ -55,9 +53,9 @@ def run_session(shell, commands):
                         text = text.split("\n\n<system-reminder>")[0]
                         results[part["tool_use_id"]] = (part.get("is_error", False), text)
             step = len(results)
-            if step < len(commands) and any(t.get("name") == "Bash" for t in request.get("tools", [])):
+            if step < len(calls) and any(t.get("name") == "Bash" for t in request.get("tools", [])):
                 block = {"type": "tool_use", "id": f"toolu_{step}", "name": "Bash", "input": {}}
-                call = json.dumps({"command": commands[step], "description": "test"})
+                call = json.dumps({"description": "test"} | calls[step])
                 delta, stop = {"type": "input_json_delta", "partial_json": call}, "tool_use"
             else:
                 block = {"type": "text", "text": ""}
@@ -92,42 +90,60 @@ def run_session(shell, commands):
         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90, check=False,
     )
     server.shutdown()
-    if len(results) != len(commands):
-        sys.exit(f"{shell}: {len(results)} of {len(commands)} calls ran\n{session.stdout}{session.stderr}")
+    if len(results) != len(calls):
+        sys.exit(f"{shell}: {len(results)} of {len(calls)} calls ran\n{session.stdout}{session.stderr}")
     shutil.rmtree(root)
     return [(failed, text.replace(str(work), "WORK")) for failed, text in results.values()]
 
 
-HINT = "grep -r skips files that .gitignore lists"
 # (name, command, whether the call fails, text it must print, text it must not print)
 CASES = [
-    ("a colon after a variable is text", 'v=1; echo "$v:scripts/x $v:tests $v:r $v:a $v:c $v:h"; git show HEAD:kept',
-     False, "1:scripts/x 1:tests 1:r 1:a 1:c 1:h\nneedle", None),
-    ("git show $SHA:path", "SHA=HEAD; git show $SHA:scripts/x", False, "from git", None),
-    ("arrays start at 0", 'a=(x y z); echo "${a[0]} ${a[2]} ${#a[@]}"', False, "x z 3", None),
+    ("a pipe reports the failed command", 'false | tail -1; echo "exit ${pipestatus[1]-}${PIPESTATUS[0]-}"', False, "exit 1", None),
     ("cd works and lasts", "cd apps/x && pwd", False, "WORK/apps/x", "the shell is"),
     ("cd to the current folder says so", "cd apps/x/", True, "the shell is already in WORK/apps/x", None),
     ("cd to a missing folder says where it is", "cd nowhere", True, "the shell is in WORK/apps/x", None),
     ("cd back", "cd ../.. && pwd", False, "WORK", "the shell is"),
-    ("a command that starts with set -e is refused", "set -e; false; echo reached", True, "bash -euo pipefail -c", "reached"),
-    ("set -euo pipefail is refused", "set -euo pipefail\nfalse\necho 'it' reached", True, "bash -euo pipefail -c", "reached"),
-    ("the command that the refusal names works", "bash -euo pipefail -c 'false; echo reached'", True, "", "reached"),
-    ("other uses of set run", "set -u; set -- a b; echo $2", False, "b", None),
-    ("a script that contains set -e runs", "cat <<'E'\nset -e\nE\necho \"&& eval 'set -e\"", False, "set -e", "Not run"),
+    ("set -e stops at a failure", "set -e; echo before; sh -c 'exit 7'; echo reached", True, "Exit code 7\nbefore", "reached"),
+    ("set -euo pipefail stops at a failed pipe", "set -euo pipefail\nfalse | cat\necho reached", True, "", "reached"),
+    ("set -e after another command works", "cd apps && set -e; false; echo reached", True, "", "reached"),
+    ("a failure after set +e is reported", "set -e; set +e; sh -c 'exit 5'", True, "Exit code 5", None),
+    ("cd after set -e", "set -e; cd apps", False, "", None),
+    ("cd after set -e lasts", "pwd; cd ..", False, "WORK/apps", None),
+    ("set -e with quotes and a heredoc", "set -e\ncat <<'E'\nit's \"$x\" && eval 'set -e' && pwd -P >| /no\nE\nprintf '%s\\n' \"a 'b'\"",
+     False, "it's \"$x\" && eval 'set -e' && pwd -P >| /no\na 'b'", None),
+    ("set -e in the background", {"command": "trap 'echo > end' EXIT; set -e; false; echo > reached", "run_in_background": True}, False, "", None),
+    ("set -e in the background stops at a failure", "until [ -e end ]; do sleep 0.1; done; ls", False, "end", "reached"),
+    ("a command cannot write to the dotfiles", 'echo "[${CLAUDE_ENV_FILE-unset}]"', False, "[unset]", None),
     ("grep takes a complex pattern", "echo needle | grep -oE '.{0,160}needle.{0,160}'", False, "needle", "limits"),
-    ("grep without a match prints no hint", "grep -c absent kept", False, "0", HINT),
     ("grep -rn skips ignored files", "grep -rn needle .", False, "kept:1:needle", "ignored.log"),
-    ("grep -r without a match says what it skips", "grep -r --include='*.log' needle .", False, HINT, None),
+    ("grep -d recurse skips ignored files", "grep -d recurse needle .; grep --directories=recurse needle .", False, "kept:needle", "ignored.log"),
+    ("grep -r without a match prints nothing", "grep -rn absent . 2>&1 | wc -l", False, "0", None),
 ]
-LINUX_ONLY = {"grep takes a complex pattern", "grep -r without a match says what it skips"}
-cases = [case for case in CASES if not (MACOS and case[0] in LINUX_ONLY)]
+if MACOS:  # Claude Code's grep stays there.
+    CASES = [case for case in CASES if case[0] != "grep takes a complex pattern"]
+CALLS = [case[1] if isinstance(case[1], dict) else {"command": case[1]} for case in CASES]
+
+# A checkout with a merge conflict in the file that changes the shell.
+broken = Path(tempfile.mkdtemp(prefix="claude-shell-test.")).resolve()
+for name in ("shell", "config/environment.d"):
+    shutil.copytree(REPO / name, broken / name)
+for name in ("zshenv", "zprofile", "zshrc", "bashrc"):
+    shutil.copy(REPO / name, broken / name)
+with (broken / "shell/claude-shell.sh").open("a") as file:
+    file.write("<<<<<<< HEAD\n")
+BROKEN = ("a syntax error does not stop commands", "echo ran", False, "ran", None)
 
 failures = 0
 with ThreadPoolExecutor() as pool:
-    sessions = pool.map(lambda shell: (shell, run_session(shell, [case[1] for case in cases])), ("zsh", "bash"))
-    for shell, results in sessions:
-        for (name, _, fails, wanted, unwanted), (failed, text) in zip(cases, results, strict=True):
+    sessions = [
+        (shell, cases, pool.submit(run_session, shell, calls, repo))
+        for shell in ("zsh", "bash")
+        for cases, calls, repo in ((CASES, CALLS, REPO), ([BROKEN], [{"command": BROKEN[1]}], broken))
+    ]
+    for shell, cases, session in sessions:
+        for (name, _, fails, wanted, unwanted), (failed, text) in zip(cases, session.result(), strict=True):
             ok = failed == fails and wanted in text and (unwanted is None or unwanted not in text)
             failures += not ok
             print(f"{'PASS' if ok else 'FAIL'} {shell}: {name}" + ("" if ok else f"\n  got: {text}"))
+shutil.rmtree(broken)
 sys.exit(failures > 0)
