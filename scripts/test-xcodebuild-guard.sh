@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for the xcodebuild wrapper: an agent's -only-testing run that executes no test fails, an
-# agent's call that resolves packages gets -packageAuthorizationProvider netrc, and everything else
+# agent's call that opens a project gets -packageAuthorizationProvider netrc, and everything else
 # behaves as without the wrapper. xcodebuild is a stub that prints what Xcode 27.0 (27A266a) printed
 # for the same selectors, so this also runs on Linux.
 # shellcheck disable=SC2016  # Child shells expand these.
@@ -155,7 +155,7 @@ test_arguments() {
   fails "$no_tests" test "${package[@]}" -only-testing "$bare"
   fails "$no_tests" test "${package[@]}" "-only-testing=$bare"
   fails "$no_tests" "-only-testing:$bare" "${package[@]}" clean test
-  netrc='' fails "$no_tests" test-without-building -xctestrun a.xctestrun "-only-testing:$bare"
+  fails "$no_tests" test-without-building -xctestrun a.xctestrun "-only-testing:$bare"
   fails "$no_tests" test -scheme test "-only-testing:$bare"
   fails "$no_tests" test "-only-testing:$bare" -only-testing "$bare"
   passes test "-only-testing:$bare" -only-testing "$bare()" # The first word has no match.
@@ -207,33 +207,32 @@ test_package_provider() {
   local call choice option
   is "an agent: no arguments" "0 no message $netrc" "$(result "${claude[@]}" --)"
   passes "${package[@]}" # The default action is build.
-  for call in build build-for-testing analyze archive test docbuild install \
-    -resolvePackageDependencies -showBuildSettings -showdestinations -showTestPlans -list; do
+  for call in build build-for-testing analyze archive test test-without-building docbuild install \
+    clean -resolvePackageDependencies -showBuildSettings -showdestinations -showTestPlans -list \
+    -exportLocalizations -importLocalizations; do
     passes "$call" "${package[@]}"
   done
+  passes clean
   passes clean build
-  passes build clean
-  passes clean -resolvePackageDependencies
-  passes test-without-building build
+  passes clean installsrc
   passes test -dry-run -only-testing:Tests/Suite/swiftSample
+  passes build -derivedDataPath test -only-testing:Tests/Suite/swiftSample
 
   for call in -version -usage -help -license -checkFirstLaunchStatus -runFirstLaunch -showsdks \
-    -exportArchive -exportNotarizedApp -create-xcframework -exportLocalizations \
-    -importLocalizations -downloadAllPlatforms clean test-without-building; do
+    -exportArchive -exportNotarizedApp -create-xcframework -downloadAllPlatforms; do
     netrc='' passes "$call"
   done
-  for option in -downloadPlatform -downloadComponent -importPlatform -find-executable -find-library; do
+  for option in -downloadPlatform -downloadComponent -importPlatform -showComponent \
+    -deleteComponent -convert -find-executable -find-library; do
     netrc='' passes "$option" name
   done
-  netrc='' passes clean test-without-building "${package[@]}"
-  netrc='' passes clean -derivedDataPath build
 
   for choice in keychain netrc; do
     netrc='' passes build -packageAuthorizationProvider "$choice"
     netrc='' passes -packageAuthorizationProvider "$choice" -resolvePackageDependencies
     netrc='' fails "$no_tests" test -packageAuthorizationProvider "$choice" -only-testing:Tests/none
   done
-  passes build -packageAuthorizationProvider=netrc # To xcodebuild, this is a build setting.
+  passes build -packageAuthorizationProvider=netrc # xcodebuild does not take this for the option.
   for option in -scheme -derivedDataPath -only-testing; do
     passes build "$option" -packageAuthorizationProvider
   done
@@ -318,7 +317,7 @@ groups=(test_xcode_27 test_arguments test_no_summary test_straight_through test_
 for name in "${groups[@]}"; do group "$name" & done
 wait
 results="$(for name in "${groups[@]}"; do cat "$root/$name/results"; done)"
-results+=$'\n'"$(is "every test ran" $((281 + 4 * ${#interpreters[@]})) "$(grep -cE '^(PASS|FAIL) ' <<<"$results")")"
+results+=$'\n'"$(is "every test ran" $((284 + 4 * ${#interpreters[@]})) "$(grep -cE '^(PASS|FAIL) ' <<<"$results")")"
 printf '%s\n' "$results"
 echo "$(grep -c '^PASS ' <<<"$results") passed, $(grep -c '^FAIL ' <<<"$results") failed"
 ! grep -q '^FAIL ' <<<"$results"
