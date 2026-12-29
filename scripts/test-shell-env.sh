@@ -71,16 +71,17 @@ for marker in CLAUDECODE=1 CODEX_MANAGED_BY_NPM=1 CODEX_MANAGED_BY_BUN=1 NO_TERM
   is "no alias reaches an agent shell ($marker)" $'\ncommand' \
     "$("${clean[@]}" "$marker" "$zsh_bin" -lic "$aliases" </dev/null 2>/dev/null)"
 done
-# script(1) differs between macOS and Linux, so give the shell its terminal with Python.
-is "a person's terminal keeps the aliases" "eza --icons --git --group-directories-first|bat" \
-  "$("${clean[@]}" python3 - "$zsh_bin" <<'PY'
+# Run a command in a terminal and print what follows RESULT: in its output. script(1) differs
+# between macOS and Linux, so use Python.
+in_terminal() {
+  python3 - "$@" <<'PY'
 import os
 import pty
 import sys
 
 pid, terminal = pty.fork()
 if pid == 0:
-    os.execv(sys.argv[1], [sys.argv[1], "-ic", 'print -r "RESULT:${aliases[ls]}|${aliases[cat]}"'])
+    os.execvp(sys.argv[1], sys.argv[1:])
 output = b""
 while True:
     try:
@@ -91,9 +92,48 @@ while True:
         break
     output += chunk
 os.waitpid(pid, 0)
-print(output.decode().split("RESULT:")[1].splitlines()[0])
+print(output.decode().partition("RESULT:")[2].partition("\r\n")[0])
 PY
-)"
+}
+is "a person's terminal keeps the aliases" "eza --icons --git --group-directories-first|bat" \
+  "$(in_terminal "${clean[@]}" "$zsh_bin" -ic 'print -r "RESULT:${aliases[ls]}|${aliases[cat]}"')"
+
+# Zellij starts by itself in Ghostty (zshrc) and in SSH logins (agents-fsn1's ~/.zprofile.local),
+# but never in an Orca terminal, where Orca types into the shell that it started.
+cat >"$home/.zprofile.local" <<'LOCAL'
+if [[ -n "${SSH_CONNECTION-}" && -z "${ZELLIJ_SESSION_NAME-}" && -t 0 && -t 1 ]] \
+  && [[ "${TERM_PROGRAM-}" != "zed" && -z "${ZED_TERM-}" ]] \
+  && command -v zellij >/dev/null 2>&1; then
+  exec zellij attach --create main
+fi
+export LOCAL_LOGIN=loaded
+LOCAL
+zellij="$home/.local/bin/zellij"
+printf '#!/bin/sh\necho "zellij $*" >>"$0.log"\n' >"$zellij"
+chmod +x "$zellij"
+zellij_calls() {
+  cat "$zellij.log" 2>/dev/null || true
+  rm -f "$zellij.log"
+}
+# Orca gives remote Codex terminals this value, so that Codex copies through the terminal.
+orca_ssh="127.0.0.1 0 127.0.0.1 0"
+real_ssh="10.0.0.1 55555 10.0.0.2 22"
+login='print -r "RESULT:$(printenv SSH_CONNECTION || echo unset)|$LOCAL_LOGIN|${(k)parameters[(I)_dotfiles_ssh*]}"'
+
+result="$(in_terminal "${clean[@]}" TERM_PROGRAM=Orca ORCA_REMOTE_VIEWER_CLIPBOARD=1 SSH_CONNECTION="$orca_ssh" "$zsh_bin" -lic "$login")"
+is "an Orca Codex login does not start zellij" "" "$(zellij_calls)"
+is "an Orca Codex login keeps SSH_CONNECTION and ~/.zprofile.local" "$orca_ssh|loaded|" "$result"
+result="$(in_terminal "${clean[@]}" TERM_PROGRAM=Orca SSH_CONNECTION="$real_ssh" SSH_TTY=/dev/pts/1 "$zsh_bin" -lic "$login")"
+is "an Orca login with a real SSH_CONNECTION does not start zellij" "" "$(zellij_calls)"
+is "an Orca login keeps a real SSH_CONNECTION and ~/.zprofile.local" "$real_ssh|loaded|" "$result"
+result="$(in_terminal "${clean[@]}" TERM_PROGRAM=Orca "$zsh_bin" -lic "$login")"
+is "an Orca login without SSH_CONNECTION does not gain one" "unset|loaded|" "$result"
+is "an Orca terminal that inherits Ghostty's TERM_PROGRAM does not start zellij" "started|" \
+  "$(in_terminal "${clean[@]}" TERM_PROGRAM=ghostty ORCA_TERMINAL_HANDLE=term_x "$zsh_bin" -ic 'print RESULT:started')|$(zellij_calls)"
+in_terminal "${clean[@]}" TERM_PROGRAM=ghostty SSH_CONNECTION="$real_ssh" SSH_TTY=/dev/pts/1 "$zsh_bin" -lic true >/dev/null
+is "an SSH login starts zellij" "zellij attach --create main" "$(zellij_calls)"
+in_terminal "${clean[@]}" TERM_PROGRAM=ghostty "$zsh_bin" -ic true >/dev/null
+is "a Ghostty terminal starts zellij" $'zellij list-sessions --no-formatting --short\nzellij ' "$(zellij_calls)"
 
 # The CPU limit ends a wrapper that keeps calling itself, which would otherwise hang the test.
 wrapper="$root/timeout-wrapper"

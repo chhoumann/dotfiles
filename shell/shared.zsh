@@ -23,3 +23,8 @@ if [[ -d "$HOME/.local/bin" ]]; then
   path=("$HOME/.local/bin" "${(@)path:#$HOME/.local/bin}")
 fi
 unset _dotfiles_vp_bin
+
+# Orca types the startup command into the shell it starts, so Zellij must not take over there.
+_dotfiles_in_orca() {
+  [[ "${TERM_PROGRAM-}" == "Orca" || -n "${ORCA_TERMINAL_HANDLE-}${ORCA_USER_DATA_PATH-}${ORCA_REMOTE_VIEWER_CLIPBOARD-}" ]]
+}
