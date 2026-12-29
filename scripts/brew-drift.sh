@@ -16,7 +16,7 @@ DOTFILES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BREWFILE="$DOTFILES_DIR/Brewfile"
 LOCAL_BREWFILE="$DOTFILES_DIR/Brewfile.local"
 
-# Strip tap qualifiers (openclaw/tap/gogcli -> gogcli) so Brewfile entries
+# Strip tap qualifiers (jnsahaj/lumen/lumen -> lumen) so Brewfile entries
 # match `brew list` output; drop blanks, sort, dedup.
 names() { awk -F/ 'NF { print $NF }' | sort -u; }
 
