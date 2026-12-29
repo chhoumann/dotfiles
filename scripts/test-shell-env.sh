@@ -54,6 +54,10 @@ observe='echo "$AGENT_BROWSER_OBSERVE"'
 is "a zsh script keeps the caller's AGENT_BROWSER_OBSERVE=0" 0 "$("${clean[@]}" AGENT_BROWSER_OBSERVE=0 "$zsh_bin" -c "$observe" </dev/null)"
 is "a bash script keeps the caller's AGENT_BROWSER_OBSERVE=0" 0 \
   "$("${clean[@]}" AGENT_BROWSER_OBSERVE=0 BASH_ENV="$repo/shell/env.sh" bash -c "$observe" </dev/null)"
+env_file='echo "$CLAUDE_ENV_FILE"'
+is "Claude Code finds the file for its shells" "$repo/shell/claude-env.sh" "$("${clean[@]}" "$zsh_bin" -c "$env_file" </dev/null)"
+is "a SessionStart hook in zsh keeps the file Claude Code gave it" /hook.sh \
+  "$("${clean[@]}" CLAUDE_ENV_FILE=/hook.sh "$zsh_bin" -c "$env_file" </dev/null)"
 is "personal bins move to the front once, pnpm's leaves" "$home/.local/bin:$home/.cargo/bin:/a:/b" \
   "$(env -i HOMEBREW_PREFIX=/none HOME="$home" PATH="/a:$home/.cargo/bin:$home/.local/share/pnpm:/b:$home/.local/bin:$home/.cargo/bin" \
     "$(command -v bash)" --norc -c '. "$1/shell/env.sh"; echo "$PATH"' _ "$repo" </dev/null |

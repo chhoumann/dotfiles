@@ -15,6 +15,8 @@ export BUN_INSTALL="$HOME/.bun"
 export DENO_INSTALL="$HOME/.deno"
 export PNPM_HOME="$HOME/.local/share/pnpm"
 export VP_HOME="${VP_HOME:-$HOME/.vite-plus}"
+# Claude Code gives a SessionStart hook its own file to write to. Keep that one in the hook.
+export CLAUDE_ENV_FILE="${CLAUDE_ENV_FILE:-$_env_dir/claude-env.sh}"
 
 if [ -z "${HOMEBREW_PREFIX-}" ]; then
   if [ -d /opt/homebrew ]; then
