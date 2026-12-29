@@ -140,11 +140,11 @@ bash ~/Developer/dotfiles/macos/enable-touchid-sudo.sh
 
 ### Agent history retention
 
-Claude Code deletes transcripts after 30 days by default, so `claude/settings.json` sets `cleanupPeriodDays` to 365. Claude Code rejects `0`. Codex 0.180.0 never deletes session transcripts by age, and `max_bytes` under `[history]` caps only `~/.codex/history.jsonl`, so the Linux baseline leaves it out.
+Claude Code and Gemini CLI delete sessions after 30 days by default. On every platform, `./install` runs `scripts/bootstrap/sync-agent-history.sh`, which changes only these keys in the live files:
 
-`scripts/bootstrap-linux.sh` applies both on every sync. On macOS, `./install mac apps` links the Claude settings, and `./install mac` alone does not. `~/.codex/config.toml` stays local there, so check that its `[history]` table has no `max_bytes` and no `persistence = "none"`.
-
-Gemini CLI also deletes sessions after 30 days by default. `./install` sets `general.sessionRetention.maxAge` to `365d` in `~/.gemini/settings.json` on every platform and leaves the other keys alone.
+- Claude Code: `cleanupPeriodDays` in `~/.claude/settings.json`, raised to the 365 in `claude/settings.json`. A longer local value stays. Claude Code rejects `0`.
+- Gemini CLI: `general.sessionRetention` in `~/.gemini/settings.json`, with the same number of days.
+- Codex: `persistence = "save-all"` under `[history]` in `~/.codex/config.toml`, without `max_bytes`. These only control `~/.codex/history.jsonl`. Codex 0.180.0 never deletes session transcripts by age.
 
 ### npm login
 
