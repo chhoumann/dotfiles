@@ -18,6 +18,19 @@ export VP_HOME="${VP_HOME:-$HOME/.vite-plus}"
 # Claude Code gives a SessionStart hook its own file to write to. Keep that one in the hook.
 export CLAUDE_ENV_FILE="${CLAUDE_ENV_FILE:-$_env_dir/claude-env.sh}"
 
+# Chrome plays page audio on a Mac, even headless. agent-browser separates arguments with commas
+# or newlines, not spaces.
+case "$OSTYPE" in darwin*)
+  _env_args="${AGENT_BROWSER_ARGS-}"
+  _env_args=",${_env_args//$'\n'/,},"
+  case "${_env_args// /}" in
+    *,--mute-audio,*) ;;
+    *) export AGENT_BROWSER_ARGS="${AGENT_BROWSER_ARGS:+$AGENT_BROWSER_ARGS,}--mute-audio" ;;
+  esac
+  unset _env_args
+  ;;
+esac
+
 if [ -z "${HOMEBREW_PREFIX-}" ]; then
   if [ -d /opt/homebrew ]; then
     export HOMEBREW_PREFIX="/opt/homebrew"
