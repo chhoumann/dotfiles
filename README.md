@@ -156,6 +156,13 @@ Publishing needs no `NPM_TOKEN`: npm reads the login from `~/.npmrc`, and releas
 
 `shell/env.sh` sets the constants, tool homes and `PATH` for zsh and bash, and `config/environment.d/90-agents.conf` holds the constants, which systemd reads too. Both reach every agent, so they hold no secrets. A client that needs a token reads its own file, as `rouse` does with `~/.config/rouse/env`.
 
+On macOS, `shell/env.sh` also adds `--mute-audio` to `AGENT_BROWSER_ARGS`, so that `agent-browser` never plays sound. `agent-browser` compares the variable with the running browser on every command, so keep the arguments the same for a whole task:
+
+- For more Chromium flags, run `export AGENT_BROWSER_ARGS="<extra>,--mute-audio"` first, with commas between flags. If only one command passes `--args`, the next one relaunches Chrome and loses the page.
+- Firefox, Lightpanda and Obscura refuse Chrome arguments. Run `export AGENT_BROWSER_ARGS=` before the first command, not only in front of it.
+- Every new shell adds the mute again, and agents often get a new shell for each command. Repeat the `export` in each one.
+- The variable overrides `args` in a trusted config file, such as the one in `AGENT_BROWSER_CONFIG`. Put those flags in the variable instead.
+
 Shells that coding agents start get no aliases, so `ls`, `cat` and `find` are the standard tools. On Linux, `~/.local/bin` also holds wrappers for `tail` (accepts `tail -3 a b`) and for `pkill` and `pgrep`, which pass `--ignore-ancestors` to every call so that a pattern never matches the shell that runs it. On macOS, it holds a wrapper for `timeout` that runs `gtimeout` from Homebrew's `coreutils`.
 
 On every host, `pkill` and `killall` in `~/.local/bin` also guard the shells of Claude Code, Codex and Antigravity. If a process matches that the agent's session did not start, they kill nothing and ask for the exact PID. Outside those shells they run the system's commands. They do not cover full paths such as `/usr/bin/killall`, `sudo`, or `pgrep` piped into `kill`. For options that the guard does not know, such as `killall -w`, it also kills nothing. macOS hides the environment of its own programs, so there it can also refuse such a program from an earlier command, and `kill <pid>` still works.
