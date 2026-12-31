@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Tests for the gh watch guard: in every client and shell, an agent's fast watch stops before gh
-# starts, and everything else reaches gh unchanged. gh is a stub that logs its calls, so nothing
-# here calls GitHub.
+# Tests for the guards in scripts/gh: in every client and shell, an agent's fast watch stops before
+# gh starts, a merge of a large pull request without a recorded review stops after one question to
+# GitHub, and everything else reaches gh unchanged. gh is a stub that logs its calls, so nothing here
+# calls GitHub.
 # shellcheck disable=SC2016  # Child shells expand these.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-root="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/gh-watch-guard-test.XXXXXX")" && pwd -P)"
+root="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/gh-guards-test.XXXXXX")" && pwd -P)"
 echo "test files: $root"
 
 is() {
@@ -27,6 +28,12 @@ for file in zshenv zprofile zshrc bashrc bash_profile; do ln -s "$repo/$file" "$
 ln -s "$repo/scripts/gh" "$bin/gh"
 cat >"$stub/gh" <<STUB
 #!/bin/sh
+case "\$*" in
+  *" --jq "*headRefOid*)
+    printf '<%s>' "\$@" | sed '1!d; s/<--json>.*/ asked/' >>"\$GH_TEST_LOG"
+    for filter do :; done
+    exec jq -r "\$filter" "\$GH_TEST_PR" ;;
+esac
 { [ \$# -eq 0 ] || printf '<%s>' "\$@"; echo "\${GH_TOKEN:+ token=\$GH_TOKEN}"; } >>"\$GH_TEST_LOG"
 case "\${1-}" in
   cat) cat; echo error >&2 ;;
@@ -47,7 +54,7 @@ clients=(CLAUDECODE CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID GEMINI_CLI CURSO
 # Runs a group of tests with its own call log, so that groups can run at the same time.
 group() {
   log="$root/$1.calls"
-  person=(env -i HOME="$home" TERM=dumb PATH="$bin:$stub:$PATH" GH_TEST_LOG="$log" __NIXOS_SET_ENVIRONMENT_DONE=1)
+  person=(env -i HOME="$home" TERM=dumb PATH="$bin:$stub:$PATH" GH_TEST_LOG="$log" GH_TEST_PR="$root/pull.json" __NIXOS_SET_ENVIRONMENT_DONE=1)
   claude=("${person[@]}" CLAUDECODE=1)
   shift
   "$@"
@@ -300,6 +307,120 @@ test_real_gh() {
   rm -r "$home/.config/agent-auth"
 }
 
+head=0123456789abcdef0123456789abcdef01234567
+other=89abcdef0123456789abcdef0123456789abcdef
+record="Independent review: no open blockers at $head, https://example.com/review"
+
+# pull <additions> <deletions> [<jq change>]: what GitHub answers about the pull request.
+pull() {
+  jq -n --arg head "$head" --arg other "$other" --arg record "$record" "{additions: $1, deletions: $2,
+    url: \"https://github.com/chhoumann/r/pull/12\", state: \"OPEN\", headRefOid: \$head, body: \"Text\",
+    comments: [], commits: [{messageHeadline: \"feat: x\", messageBody: \"\"}]} | ${3:-.}" >"$root/pull.json"
+}
+# asks <refused or merged> <name> [<arguments>]: whether the merge reaches gh after one question.
+asks() {
+  local expected="$1" name="$2" question="<pr><view><12><--repo=o/r> asked"
+  shift 2
+  [[ $# -gt 0 ]] || set -- pr merge 12 -R o/r --squash
+  if [[ "$expected" == refused ]]; then
+    expected="64 $question"
+  else
+    expected="7 $question"$'\n'"$(printf '<%s>' "$@")"
+  fi
+  is "$name: $1 $2 ${*:3}" "$expected" "$(in_each_interpreter "$@")"
+}
+revert='{messageHeadline: "Revert \"feat: x\"", messageBody: "This reverts commit \($other)."}'
+
+test_merge() {
+  local lines name form expected suggested
+  for lines in "499 0" "0 499" "250 249"; do
+    # shellcheck disable=SC2086  # Two arguments.
+    pull $lines
+    asks merged "$lines lines"
+  done
+  for lines in "500 0" "0 500" "250 250" "501 0" "250 251"; do
+    # shellcheck disable=SC2086
+    pull $lines
+    asks refused "$lines lines"
+    # shellcheck disable=SC2086
+    pull $lines '.comments = [{body: $record}]'
+    asks merged "$lines lines with a record"
+  done
+
+  while IFS='|' read -r expected name form; do
+    pull 500 0 "$form"
+    asks "$expected" "$name"
+  done <<CASES
+merged|the record in the description|.body = "Text\n\n\(\$record)\nText"
+merged|the record between CRLF|.body = "Text\r\n\(\$record)\r\nText"
+merged|the record after other comments|.comments = [{body: "Text"}, {body: "Text\n\(\$record)"}]
+merged|a short commit|.body = "Independent review: no open blockers at \(\$head[:7]), agent 3"
+merged|a new record after one of another commit|.comments = [{body: (\$record | sub(\$head; \$other))}, {body: \$record}]
+refused|a record of another commit|.body = (\$record | sub(\$head; \$other))
+refused|a record without a commit|.body = "Independent review: no open blockers, agent 3"
+refused|a record without a reviewer|.body = "Independent review: no open blockers at \(\$head)"
+refused|a record with the placeholder|.body = "Independent review: no open blockers at \(\$head), <link or who>"
+refused|a record with blockers|.body = "Independent review: 2 open blockers at \(\$head), agent 3"
+refused|a quoted record|.body = "> \(\$record)"
+merged|a merged pull request|.state = "MERGED"
+merged|a repository of someone else|.url = "https://github.com/o/r/pull/12"
+merged|a revert|.commits = [$revert]
+merged|a revert of a series|.commits = [$revert, ($revert | .messageHeadline = "Revert \"…" | .messageBody = "…x\"\n\n" + .messageBody)]
+refused|a revert with another commit|.commits = [$revert, {messageHeadline: "fix: y", messageBody: ""}]
+refused|a revert only in the title|.title = "Revert \"feat: x\""
+refused|a reapply|.commits = [$revert | .messageHeadline = "Reapply \"feat: x\""]
+refused|a revert of a revert|.commits = [$revert | .messageHeadline = "Revert \"Revert \"feat: x\"\""]
+CASES
+
+  pull 500 0
+  asks refused "form" pr merge '12' --repo=o/r --auto --squash
+  asks refused "form" pr merge -sdRo/r --admin 12
+  asks refused "form" pr merge -sdR o/r 12
+  asks refused "form" -R o/r pr merge 12 --match-head-commit "$head"
+  asks refused "form" pr merge --body --help -b --disable-auto -t 13 -F - -A a@b 12 --repo o/r
+  asks refused "form" stack merge 12 --repo o/r --yes --merge-method squash
+  for form in https://github.com/chhoumann/r/pull/12 chhoumann/branch 'a b;$(id)' ''; do
+    is "form: pr merge ${form:-without a pull request}" "64 <pr><view>${form:+<$form>} asked" \
+      "$(in_each_interpreter pr merge ${form:+"$form"} --squash)"
+  done
+  passes pr merge 12 --disable-auto
+  passes pr merge --help
+  passes stack merge -h
+  passes stack view
+  passes pr comment 12 --body 'gh pr merge 12'
+  passes pr merge-queue 12
+
+  for client in "${clients[@]}"; do
+    run "${person[@]}" "$client=1" "$bin/gh" pr merge 12
+    is "$client: refused" "64 <pr><view><12> asked" "$status $calls"
+  done
+  run "${person[@]}" "$bin/gh" pr merge 12
+  is "a person's merge reaches gh without a question" "7 <pr><merge><12>" "$status $calls"
+  rm "$root/pull.json"
+  asks merged "GitHub does not answer"
+  run "${claude[@]}" "$bin/gh" pr merge 12
+  is "GitHub does not answer: no message" "" "$output"
+
+  pull 499 12
+  run "${claude[@]}" "$bin/gh" pr merge 12 -R o/r --squash --subject "it's"
+  is "the merge message" "gh: not merged: this pull request changes 511 lines. From 500 on, one review by an agent that did not write the change must finish first, with its blockers fixed.
+Once that review is finished, record it:
+  gh pr comment https://github.com/chhoumann/r/pull/12 --body 'Independent review: no open blockers at $head, <link or who>'
+Then, if you may merge it:
+  gh pr merge 12 -R o/r --squash --subject 'it'\\''s'" "$output"
+  suggested="$(sed -n 's/^  //p' <<<"$output" | sed 's/<link or who>/agent 3/')"
+  run "${claude[@]}" "$bash_bin" -c "$(head -1 <<<"$suggested")"
+  record="${calls#*<--body><}"
+  record="${record%>}"
+  pull 499 12 '.comments = [{body: $record}]'
+  run "${claude[@]}" "$bash_bin" -c "$(tail -1 <<<"$suggested")"
+  is "the suggested commands record the review and merge" "<pr><merge><12><-R><o/r><--squash><--subject><it's>" "$(tail -1 <<<"$calls")"
+  head=$other
+  pull 499 12 '.comments = [{body: $record}]'
+  run "${claude[@]}" "$bin/gh" pr merge 12
+  is "the message after a new commit" "The recorded review covers 0123456789abcdef0123456789abcdef01234567, but the head is now $other. If only fixes for its blockers or updates from the base branch came after it, record it for the new head:" "$(sed -n 2p <<<"$output")"
+}
+
 measure_overhead() {
   local TIMEFORMAT=%R command
   for command in "$stub/gh" "$bin/gh"; do
@@ -312,12 +433,13 @@ group 1 test_refused >"$root/1" 2>&1 &
 group 2 test_passes >"$root/2" 2>&1 &
 group 3 test_person >"$root/3" 2>&1 &
 { group 4 test_streams; group 4 test_message; group 4 test_repository; group 4 test_hostile; } >"$root/4" 2>&1 &
+group merge test_merge >"$root/merge" 2>&1 &
 for client in "${clients[@]}"; do group "$client" test_client "$client" >"$root/client-$client" 2>&1 & done
 wait
-cat "$root"/client-* >"$root/5"
+cat "$root"/client-* "$root/merge" >"$root/5"
 group 6 test_real_gh >"$root/6" 2>&1 # Changes the home, so it runs alone.
 cat "$root"/[1-6]
 group 7 measure_overhead
-is "every test ran" 222 "$(cat "$root"/[1-6] | grep -cE '^(PASS|FAIL) ')" | tee "$root/7"
+is "every test ran" 285 "$(cat "$root"/[1-6] | grep -cE '^(PASS|FAIL) ')" | tee "$root/7"
 echo "$(cat "$root"/[1-7] | grep -c '^PASS ') passed, $(cat "$root"/[1-7] | grep -c '^FAIL ') failed"
 ! grep -q '^FAIL ' "$root"/[1-7]
