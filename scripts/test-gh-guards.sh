@@ -359,8 +359,15 @@ merged|a new record after one of another commit|.comments = [{body: (\$record | 
 refused|a record of another commit|.body = (\$record | sub(\$head; \$other))
 refused|a record without a commit|.body = "Independent review: no open blockers, agent 3"
 refused|a record without a reviewer|.body = "Independent review: no open blockers at \(\$head)"
-refused|a record with the placeholder|.body = "Independent review: no open blockers at \(\$head), <link or who>"
+refused|a record with the placeholder|.body = "Independent review: no open blockers at \(\$head), <reviewer; no private link or session name>"
 refused|a record with blockers|.body = "Independent review: 2 open blockers at \(\$head), agent 3"
+refused|a newer record with a blocker|.comments = [{body: \$record}, {body: "Independent review: 1 open blocker at \(\$head)"}]
+refused|a newer line with a blocker in the same comment|.body = "\(\$record)\nIndependent review: 1 open blocker at \(\$head[:7]), agent 3"
+merged|a newer record without blockers|.comments = [{body: "Independent review: 1 open blocker at \(\$head)"}, {body: \$record}]
+refused|a comment with a blocker against the description|.body = \$record | .comments = [{body: "Independent review: 1 open blocker at \(\$head)"}]
+merged|a comment without blockers against the description|.body = "Independent review: 1 open blocker at \(\$head)" | .comments = [{body: \$record}]
+merged|a newer record of another commit|.comments = [{body: \$record}, {body: "Independent review: 1 open blocker at \(\$other)"}]
+merged|a newer placeholder|.comments = [{body: \$record}, {body: "Independent review: no open blockers at \(\$head), <reviewer; no private link or session name>"}]
 refused|a quoted record|.body = "> \(\$record)"
 merged|a merged pull request|.state = "MERGED"
 merged|a repository of someone else|.url = "https://github.com/o/r/pull/12"
@@ -399,16 +406,16 @@ CASES
   rm "$root/pull.json"
   asks merged "GitHub does not answer"
   run "${claude[@]}" "$bin/gh" pr merge 12
-  is "GitHub does not answer: no message" "" "$output"
+  is "GitHub does not answer: one line" "gh: could not check the size of this pull request, so this merge was not checked for a review." "$output"
 
   pull 499 12
   run "${claude[@]}" "$bin/gh" pr merge 12 -R o/r --squash --subject "it's"
   is "the merge message" "gh: not merged: this pull request changes 511 lines. From 500 on, one review by an agent that did not write the change must finish first, with its blockers fixed.
 Once that review is finished, record it:
-  gh pr comment https://github.com/chhoumann/r/pull/12 --body 'Independent review: no open blockers at $head, <link or who>'
+  gh pr comment https://github.com/chhoumann/r/pull/12 --body 'Independent review: no open blockers at $head, <reviewer; no private link or session name>'
 Then, if you may merge it:
   gh pr merge 12 -R o/r --squash --subject 'it'\\''s'" "$output"
-  suggested="$(sed -n 's/^  //p' <<<"$output" | sed 's/<link or who>/agent 3/')"
+  suggested="$(sed -n 's/^  //p' <<<"$output" | sed 's/<reviewer; no private link or session name>/agent 3/')"
   run "${claude[@]}" "$bash_bin" -c "$(head -1 <<<"$suggested")"
   record="${calls#*<--body><}"
   record="${record%>}"
@@ -440,6 +447,6 @@ cat "$root"/client-* "$root/merge" >"$root/5"
 group 6 test_real_gh >"$root/6" 2>&1 # Changes the home, so it runs alone.
 cat "$root"/[1-6]
 group 7 measure_overhead
-is "every test ran" 285 "$(cat "$root"/[1-6] | grep -cE '^(PASS|FAIL) ')" | tee "$root/7"
+is "every test ran" 292 "$(cat "$root"/[1-6] | grep -cE '^(PASS|FAIL) ')" | tee "$root/7"
 echo "$(cat "$root"/[1-7] | grep -c '^PASS ') passed, $(cat "$root"/[1-7] | grep -c '^FAIL ') failed"
 ! grep -q '^FAIL ' "$root"/[1-7]

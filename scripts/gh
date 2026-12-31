@@ -147,8 +147,8 @@ refuse_fast_watch() {
 
 # Exits if the arguments merge a pull request of 500 or more lines that records no independent
 # review of its head commit. All agents share one GitHub account, so an approval proves nothing.
-# Passes if GitHub does not answer. Of a stack, it checks only the pull request that is named or
-# checked out, so a stack number passes.
+# Passes with a line on stderr if the check fails, so that it cannot block every merge. Of a stack,
+# it checks only the pull request that is named or checked out, so a stack number passes.
 refuse_unreviewed_merge() {
   command=
   target=
@@ -189,6 +189,7 @@ refuse_unreviewed_merge() {
 
   # Only the owner's repositories have this rule. In a revert, git writes "This reverts commit"
   # into every commit, and it must not wait during an outage. Reverting a revert is no way back.
+  # Of several records for the head commit, the newest decides. An unfilled placeholder is none.
   # shellcheck disable=SC2016  # jq expands these.
   found="$("$gh_bin" pr view ${target:+"$target"} ${repo:+"--repo=$repo"} \
     --json additions,deletions,url,state,headRefOid,body,comments,commits --jq '
@@ -198,9 +199,16 @@ refuse_unreviewed_merge() {
           and (.messageHeadline | test("^Reapply |^Revert \"(Revert|Reapply) ") | not)) | not)
       | .headRefOid as $head
       | [.body, .comments[].body
-          | scan("(?:^|\n)Independent review: no open blockers at ([0-9a-f]{7,40}), [^<\\s]") | .[0]] as $reviewed
-      | select(any($reviewed[]; . as $commit | $head | startswith($commit)) | not)
-      | "\(.additions + .deletions) \(.url) \($head) \($reviewed[-1] // "")"' 2>/dev/null)" || return 0
+          | scan("(?:^|\n)Independent review: ([^\n]+?) at ([0-9a-f]{7,40})([^\n]*)")
+          | {verdict: .[0], commit: .[1], reviewer: .[2]}
+          | select(.reviewer | startswith(", <") | not)] as $records
+      | [$records[] | select(.commit as $commit | $head | startswith($commit))] as $current
+      | select($current[-1] | .verdict == "no open blockers" and (.reviewer | test("^, \\S")) | not)
+      | "\(.additions + .deletions) \(.url) \($head) \(if $current == [] then $records[-1].commit // "" else "" end)"
+      ' 2>/dev/null)" || {
+    echo "gh: could not check the size of this pull request, so this merge was not checked for a review." >&2
+    return 0
+  }
   [ -n "$found" ] || return 0
   read -r lines url head reviewed <<EOF
 $found
@@ -213,7 +221,7 @@ EOF
     else
       echo "Once that review is finished, record it:"
     fi
-    echo "  gh pr comment $url --body 'Independent review: no open blockers at $head, <link or who>'"
+    echo "  gh pr comment $url --body 'Independent review: no open blockers at $head, <reviewer; no private link or session name>'"
     echo "Then, if you may merge it:"
     printf '  gh'
     for arg do printf ' %s' "$(quote "$arg")"; done
