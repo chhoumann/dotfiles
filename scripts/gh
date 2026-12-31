@@ -1,7 +1,8 @@
 #!/bin/sh
 # Linked as ~/.local/bin/gh. In a coding agent's shell, refuses watches that poll GitHub more
-# than once a minute, because all agents share one API rate limit. On headless agent boxes, gh
-# logs in as the dedicated GitHub App, and everywhere else with its normal keyring or desktop login.
+# than once a minute, because all agents share one API rate limit, and merges of large pull
+# requests without a recorded review. On headless agent boxes, gh logs in as the dedicated GitHub
+# App, and everywhere else with its normal keyring or desktop login.
 
 # Prints an argument the way a shell reads it back.
 quote() {
@@ -144,6 +145,91 @@ refuse_fast_watch() {
   exit 64
 }
 
+# Exits if the arguments merge a pull request of 500 or more lines that records no independent
+# review of its head commit. All agents share one GitHub account, so an approval proves nothing.
+# Passes with a line on stderr if the check fails, so that it cannot block every merge. Of a stack,
+# it checks only the pull request that is named or checked out, so a stack number passes.
+refuse_unreviewed_merge() {
+  command=
+  target=
+  repo=
+  value_for=
+  for arg do
+    if [ -n "$value_for" ]; then
+      [ "$value_for" != repo ] || repo="$arg"
+      value_for=
+      continue
+    fi
+    flag="$arg"
+    # -sdR is -s -d -R.
+    while :; do case "$flag" in -[dmrsy]?*) flag="-${flag#-?}" ;; *) break ;; esac; done
+    case "$flag" in
+      -h | --help | --disable-auto) return ;;
+      -R | --repo) value_for=repo ;;
+      --repo=* | -R*)
+        repo="${flag#--repo}"
+        repo="${repo#-R}"
+        repo="${repo#=}"
+        ;;
+      -[AbFt] | --author-email | --body | --body-file | --match-head-commit | --subject | --merge-method)
+        value_for=other
+        ;;
+      -*) ;;
+      *)
+        case "$command" in
+          '') command="$arg" ;;
+          pr | stack) command="$command $arg" ;;
+          *) target="${target:-$arg}" ;;
+        esac
+        case "$command" in pr | stack | "pr merge" | "stack merge") ;; *) return ;; esac
+        ;;
+    esac
+  done
+  case "$command" in *" merge") ;; *) return ;; esac
+
+  # Only the owner's repositories have this rule. In a revert, git writes "This reverts commit"
+  # into every commit, and it must not wait during an outage. Reverting a revert is no way back.
+  # Of several records for the head commit, the newest decides. An unfilled placeholder is none.
+  # shellcheck disable=SC2016  # jq expands these.
+  found="$("$gh_bin" pr view ${target:+"$target"} ${repo:+"--repo=$repo"} \
+    --json additions,deletions,url,state,headRefOid,body,comments,commits --jq '
+      select(.state == "OPEN" and .additions + .deletions >= 500)
+      | select(.url | startswith("https://github.com/chhoumann/"))
+      | select(all(.commits[]; (.messageBody | test("(^|\n)This reverts commit [0-9a-f]{40}"))
+          and (.messageHeadline | test("^Reapply |^Revert \"(Revert|Reapply) ") | not)) | not)
+      | .headRefOid as $head
+      | [.body, .comments[].body
+          | scan("(?:^|\n)Independent review: ([^\n]+?) at ([0-9a-f]{7,40})([^\n]*)")
+          | {verdict: .[0], commit: .[1], reviewer: .[2]}
+          | select(.reviewer | startswith(", <") | not)] as $records
+      | [$records[] | select(.commit as $commit | $head | startswith($commit))] as $current
+      | select($current[-1] | .verdict == "no open blockers" and (.reviewer | test("^, \\S")) | not)
+      | "\(.additions + .deletions) \(.url) \($head) \(if $current == [] then $records[-1].commit // "" else "" end)"
+      ' 2>/dev/null)" || {
+    echo "gh: could not check the size of this pull request, so this merge was not checked for a review." >&2
+    return 0
+  }
+  [ -n "$found" ] || return 0
+  read -r lines url head reviewed <<EOF
+$found
+EOF
+
+  {
+    echo "gh: not merged: this pull request changes $lines lines. From 500 on, one review by an agent that did not write the change must finish first, with its blockers fixed."
+    if [ -n "$reviewed" ]; then
+      echo "The recorded review covers $reviewed, but the head is now $head. If only fixes for its blockers or updates from the base branch came after it, record it for the new head:"
+    else
+      echo "Once that review is finished, record it:"
+    fi
+    echo "  gh pr comment $url --body 'Independent review: no open blockers at $head, <reviewer; no private link or session name>'"
+    echo "Then, if you may merge it:"
+    printf '  gh'
+    for arg do printf ' %s' "$(quote "$arg")"; done
+    echo
+  } >&2
+  exit 64
+}
+
 # What each agent sets in the shells it starts. AI_AGENT is shared by several, and
 # ORCA_AGENT_SESSION_ID covers every agent in Orca, but not a person's Orca terminal.
 agent="${CLAUDECODE-}${CODEX_THREAD_ID-}${ANTIGRAVITY_CONVERSATION_ID-}${GEMINI_CLI-}${CURSOR_AGENT-}"
@@ -176,5 +262,7 @@ if [ -r "${OP_SERVICE_ACCOUNT_TOKEN_FILE:-$HOME/.config/agent-auth/op-service-ac
   GH_TOKEN="$("$HOME/.local/bin/github-app-token")" || exit
   export GH_TOKEN
 fi
+
+[ -z "$agent" ] || refuse_unreviewed_merge "$@"
 
 exec "$gh_bin" "$@"
