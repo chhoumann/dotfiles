@@ -1,6 +1,6 @@
 # Signed Xcode builds: locked screen and empty account list
 
-The `xcodebuild` wrapper in `~/.local/bin` stops a command with `-allowProvisioningUpdates`, before Xcode starts, if the macOS screen is locked or if Xcode's cached account list is empty. It only reads the lock state and that list.
+The `xcodebuild` wrapper in `~/.local/bin` stops a command with `-allowProvisioningUpdates`, before Xcode starts, if the macOS screen is locked or if Xcode's cached account list is empty. It only reads the lock state and that list. The login window, where nobody is logged in, counts as a locked screen.
 
 ## Cause
 
@@ -18,7 +18,7 @@ The login itself is still in the keychain, and the Xcode app can still show the 
 
    ```bash
    defaults write com.apple.dt.Xcode DVTDeveloperAccountManagerAppleIDLists \
-     '{ "IDE.Identifiers.Prod" = ( { identifier = "<account identifier>"; } ); }'
+     -dict-add "IDE.Identifiers.Prod" '( { identifier = "<account identifier>"; } )'
    ```
 
 4. Check that the list is no longer empty. This prints only the number of accounts:

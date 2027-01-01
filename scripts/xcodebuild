@@ -38,7 +38,7 @@ for arg do
   [ "$arg" = -allowProvisioningUpdates ] || continue
   python=/usr/bin/python3
   [ -x "$python" ] || python=python3
-  PATH="$PATH:/usr/sbin" "$python" -I - "$(uname -s)" <<'PYTHON' || exit 64
+  PATH="$PATH:/usr/bin:/usr/sbin" "$python" -I - "$(uname -s)" <<'PYTHON' || exit 64
 import ctypes
 import os
 import plistlib
@@ -69,8 +69,12 @@ def window_server_session():
     return plistlib.loads(ctypes.string_at(foundation.CFDataGetBytePtr(data), foundation.CFDataGetLength(data)))
 
 
-def console_sessions():
-    return plistlib.loads(subprocess.check_output(["ioreg", "-n", "Root", "-d1", "-a"]))["IOConsoleUsers"]
+def console_is_locked():
+    root = plistlib.loads(subprocess.check_output(["ioreg", "-n", "Root", "-d1", "-a"]))
+    if "IOConsoleLocked" in root:  # Also true at the login window, where no user is listed.
+        return bool(root["IOConsoleLocked"])
+    sessions = root.get("IOConsoleUsers", [])
+    return any(isinstance(session, dict) and session.get("CGSSessionScreenIsLocked") for session in sessions)
 
 
 def screen_is_locked():
@@ -79,25 +83,35 @@ def screen_is_locked():
         return stand_in == "1"
     if sys.argv[1] != "Darwin":
         return False
-    sessions = []
     try:
-        sessions = [window_server_session()]
+        session = window_server_session()
+        if session:
+            return bool(session.get("CGSSessionScreenIsLocked"))
     except Exception:
         pass
     try:
-        if not any(sessions):
-            sessions = console_sessions()
-        return any(session.get("CGSSessionScreenIsLocked") for session in sessions)
+        return console_is_locked()
     except Exception:
         return False
 
 
-def has_accounts():
+def xcode_settings():
     path = os.environ.get("XCODEBUILD_GUARD_XCODE_PLIST")  # For tests.
+    if not path and sys.argv[1] == "Darwin":
+        # The file can be older than what defaults has just written.
+        command = ["defaults", "export", "com.apple.dt.Xcode", "-"]
+        try:
+            return plistlib.loads(subprocess.check_output(command, stderr=subprocess.DEVNULL))
+        except Exception:
+            pass
+    with open(path or os.path.expanduser("~/Library/Preferences/com.apple.dt.Xcode.plist"), "rb") as file:
+        return plistlib.load(file)
+
+
+def has_accounts():
     try:
-        with open(path or os.path.expanduser("~/Library/Preferences/com.apple.dt.Xcode.plist"), "rb") as file:
-            accounts = plistlib.load(file)["DVTDeveloperAccountManagerAppleIDLists"]["IDE.Identifiers.Prod"]
-    except Exception:  # Not shown, because it could quote the file.
+        accounts = xcode_settings()["DVTDeveloperAccountManagerAppleIDLists"]["IDE.Identifiers.Prod"]
+    except Exception:  # Not shown, because it could quote the settings.
         return False
     return isinstance(accounts, list) and len(accounts) > 0
 

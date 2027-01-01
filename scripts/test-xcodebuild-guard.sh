@@ -368,7 +368,6 @@ test_signed_build() {
   local settings="$root/test_signed_build" agent name added who file call args seen=
   local signed=(build "${package[@]}" -allowProvisioningUpdates)
   write_settings "$settings"
-  mkdir -p "$settings/home/Library/Preferences"
   for agent in '' CLAUDECODE=1 ORCA_AGENT_SESSION_ID=1; do
     who=("${person[@]}") name="without an agent's variables" added=
     [[ -z "$agent" ]] || { who+=("$agent"); name="with $agent" added="$netrc"; }
@@ -415,11 +414,34 @@ test_signed_build() {
   done
   is "no output contains an account" 0 "$(grep -cF -e "$account_id" -e "$account_email" <<<"$seen" || true)"
 
-  who=("${person[@]}" "HOME=$settings/home" XCODEBUILD_GUARD_SCREEN_LOCKED=0)
-  is "no settings in the home folder: a signed build stops" "$no_accounts" "$(result "${who[@]}" -- "${signed[@]}")"
-  cp "$settings/accounts-FMT_BINARY.plist" "$settings/home/Library/Preferences/com.apple.dt.Xcode.plist"
-  is "accounts in the home folder: a signed build passes" "0 no message $(all "${signed[@]}")" \
-    "$(result "${who[@]}" -- "${signed[@]}")"
+}
+
+# Without a stand-in for the file, macOS reads the settings through defaults, and the file in the
+# home folder only if that fails. The stubs keep the settings of a real Mac out of this.
+test_settings_source() {
+  local dir="$root/test_settings_source" defaults file expected
+  local fake="$dir/bin" settings="$dir/home/Library/Preferences/com.apple.dt.Xcode.plist"
+  mkdir -p "$fake" "${settings%/*}"
+  write_settings "$dir"
+  printf '#!/bin/sh\necho Darwin\n' >"$fake/uname"
+  printf '#!/bin/sh\n[ "$*" = "export com.apple.dt.Xcode -" ] && cat "$DEFAULTS_TEST_OUTPUT" && exit\necho "%s" >&2\nexit 1\n' \
+    "$account_id" >"$fake/defaults"
+  chmod +x "$fake/uname" "$fake/defaults"
+  while read -r defaults file expected; do
+    rm -f "$settings"
+    [[ "$file" == none ]] || cp "$dir/$file-FMT_BINARY.plist" "$settings"
+    local who=("${person[@]}" HOME="$dir/home" PATH="$fake:$bin:$stub:$PATH" XCODEBUILD_GUARD_SCREEN_LOCKED=0
+      DEFAULTS_TEST_OUTPUT="$dir/$defaults-FMT_XML.plist")
+    [[ "$expected" == stops ]] && expected="$no_accounts" || expected="0 no message $(all -allowProvisioningUpdates)"
+    is "defaults: $defaults, file: $file" "$expected" "$(result "${who[@]}" -- -allowProvisioningUpdates)"
+    run "${who[@]}" "$bin/xcodebuild" -allowProvisioningUpdates
+    is "defaults: $defaults, file: $file: no output contains an account" 0 "$(grep -cF "$account_id" <<<"$output" || true)"
+  done <<'CASES'
+accounts none passes
+empty-list accounts stops
+fails accounts passes
+fails none stops
+CASES
 }
 
 test_signed_build_message() {
@@ -443,25 +465,30 @@ To repair it, follow docs/xcodebuild-guard.md in chhoumann/dotfiles." "$output"
 # Linux has no CoreGraphics, so there the wrapper asks ioreg, as it does over SSH on macOS. On macOS
 # this would read the real screen.
 test_ioreg() {
-  local fake="$root/test_ioreg/bin" state expected users
+  local fake="$root/test_ioreg/bin" name expected root_keys
+  local locked_user='<dict><key>CGSSessionScreenIsLocked</key><true/></dict>' user='<dict/>'
   mkdir "$fake"
   write_settings "$root/test_ioreg"
   printf '#!/bin/sh\necho Darwin\n' >"$fake/uname"
   printf '#!/bin/sh\n[ "$*" = "-n Root -d1 -a" ] && cat "$IOREG_TEST_OUTPUT"\n' >"$fake/ioreg"
   chmod +x "$fake/uname" "$fake/ioreg"
-  for state in locked unlocked fails; do
-    expected="0 no message $(all -allowProvisioningUpdates)"
-    users='<dict><key>kCGSSessionOnConsoleKey</key><true/></dict>'
-    if [[ "$state" == locked ]]; then
-      expected="$locked"
-      users='<dict><key>CGSSessionScreenIsLocked</key><true/><key>kCGSSessionOnConsoleKey</key><true/></dict>'
-    fi
-    [[ "$state" == fails ]] ||
-      echo "<plist version=\"1.0\"><dict><key>IOConsoleUsers</key><array>$users</array></dict></plist>" >"$fake/$state"
-    is "ioreg: $state" "$expected" "$(result "${person[@]}" PATH="$fake:$bin:$stub:$PATH" \
-      IOREG_TEST_OUTPUT="$fake/$state" XCODEBUILD_GUARD_XCODE_PLIST="$root/test_ioreg/accounts-FMT_XML.plist" \
+  while IFS='|' read -r name expected root_keys; do
+    [[ "$expected" == stops ]] && expected="$locked" || expected="0 no message $(all -allowProvisioningUpdates)"
+    echo "<plist version=\"1.0\"><dict>$root_keys</dict></plist>" >"$fake/output"
+    [[ "$name" != "ioreg fails" ]] || rm "$fake/output"
+    is "ioreg: $name" "$expected" "$(result "${person[@]}" PATH="$fake:$bin:$stub:$PATH" \
+      IOREG_TEST_OUTPUT="$fake/output" XCODEBUILD_GUARD_XCODE_PLIST="$root/test_ioreg/accounts-FMT_XML.plist" \
       -- -allowProvisioningUpdates)"
-  done
+  done <<CASES
+login window, no list of users|stops|<key>IOConsoleLocked</key><true/>
+login window, empty list of users|stops|<key>IOConsoleLocked</key><true/><key>IOConsoleUsers</key><array/>
+locked|stops|<key>IOConsoleLocked</key><true/><key>IOConsoleUsers</key><array>$locked_user</array>
+unlocked|passes|<key>IOConsoleLocked</key><false/><key>IOConsoleUsers</key><array>$user</array>
+unlocked, another user is locked|passes|<key>IOConsoleLocked</key><false/><key>IOConsoleUsers</key><array>$locked_user</array>
+no console state, locked user after an unknown item|stops|<key>IOConsoleUsers</key><array><string>non-dict</string>$locked_user</array>
+no console state, unlocked user|passes|<key>IOConsoleUsers</key><array>$user</array>
+ioreg fails|passes|
+CASES
 }
 
 test_real_xcodebuild() {
@@ -477,11 +504,11 @@ test_real_xcodebuild() {
 
 groups=(test_xcode_27 test_arguments test_no_summary test_straight_through test_package_provider
   test_diagnostics test_status_and_streams test_shells test_message test_signed_build
-  test_signed_build_message test_real_xcodebuild)
-count=$((490 + 4 * ${#interpreters[@]}))
+  test_settings_source test_signed_build_message test_real_xcodebuild)
+count=$((496 + 4 * ${#interpreters[@]}))
 if [[ "$(uname -s)" != Darwin ]]; then
   groups+=(test_ioreg)
-  count=$((count + 3))
+  count=$((count + 8))
 fi
 for name in "${groups[@]}"; do group "$name" & done
 wait
