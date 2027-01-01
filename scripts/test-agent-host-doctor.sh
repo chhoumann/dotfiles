@@ -320,6 +320,23 @@ if [[ "$section" == policy ]]; then
   check_argv 'env GH_TOKEN=abc123 server' fail "token assignment in arguments"
   check_argv 'server --token /run/server.token --port 1' pass "token file path in arguments"
   check_argv 'server --token /run/server.token --password abc123' fail "password next to a token file path"
+  check_argv 'deadbolt run --env SOME_TOKEN=deadbolt://agent/item1/token -- node app.js' pass "Deadbolt reference in a token assignment"
+  check_argv 'env SOME_SECRET=op://vault/item/field op run -- node app.js' pass "1Password reference in a secret assignment"
+  check_argv 'server --token deadbolt://agent/item1/token --port 1' pass "Deadbolt reference after a token flag"
+  check_argv 'server --token=deadbolt://agent/item1/token' pass "Deadbolt reference joined to a token flag"
+  check_argv 'server --secret op://vault/item/field' pass "1Password reference after a secret flag"
+  check_argv 'server --api-key=op://vault/item/field' pass "1Password reference joined to an API key flag"
+  check_argv 'deadbolt run --env A_TOKEN=deadbolt://agent/item1/token --env B_SECRET=op://vault/item/field -- node app.js' \
+    pass "several references"
+  check_argv 'deadbolt run --env GOOD_TOKEN=deadbolt://agent/item1/token -- node app.js --api-key real_secret' \
+    "fail:1" "API key value next to a reference"
+  check_argv 'deadbolt run --env GOOD_TOKEN=deadbolt://agent/item1/token --env BAD_SECRET=literal_val -- node app.js' \
+    "fail:1" "secret assignment next to a reference"
+  check_argv 'server --token op://vault/item/field --password abc123' "fail:1" "password next to a reference flag"
+  check_argv 'env SOME_TOKEN=deadbolt_not_a_uri server' "fail:1" "value that only starts like a Deadbolt reference"
+  check_argv 'env SOME_TOKEN=op_not_a_uri server' "fail:1" "value that only starts like a 1Password reference"
+  check_argv 'env SOME_TOKEN=abc123=op://vault/item/field server' "fail:1" "value that only ends like a reference"
+  check_argv 'env SOME_TOKEN=deadbolt:// server' "fail:1" "reference that names nothing"
   if [[ "$(uname -s)" == Linux ]]; then
     echo 'npx -y xcodebuildmcp@latest' >"$root/ps"
     expect "an Xcode MCP process" "platform_tools=fail:config_files=0,processes=1"
