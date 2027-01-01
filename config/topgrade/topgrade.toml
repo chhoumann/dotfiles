@@ -12,6 +12,11 @@ disable = [
     "system",
     # Microsoft AutoUpdate keeps Office fresh on its own; the check costs ~20s.
     "microsoft_office",
+    # skills-sync owns installed agent skills; these steps would overwrite them.
+    "skills",
+    "github_cli_skills",
+    # Repos under ~/Developer carry uncommitted work and agent worktrees.
+    "git_repos",
 ]
 # NOTE: keep the `gcloud` step enabled. gcloud is installed via the
 # `gcloud-cli` cask, which has auto_updates=true, so a non-greedy
