@@ -5,7 +5,7 @@
 - Use plain `-` instead of em-dashes (U+2014).
 - In UI, use one concise heading or label. Omit subtitles, helper text, or descriptive copy unless asked or needed to prevent misunderstanding or error.
 - Stop and ask before anything destructive or outside the repo (deleting data, force-pushing, live changes; `~/.claude/memory-inbox.md` appends and `report_feedback` are exempt) or beyond small adjacent fixes.
-- Skip backwards compatibility for uncommitted, unmerged, or unused code. Ask Christian about unreleased `main` changes; keep it only for named active released consumers (ask if unsure).
+- Skip backwards compatibility for uncommitted or unmerged changes. Ask Christian about unreleased `main` changes. For released changes, keep compatibility only for a named consumer (stored data, clients still running, published apps, or outside callers), remove released code that nothing uses, and ask if you cannot check.
 - Give every limit (size, count, rate, timeout) a first-principles reason or remove it; what the environment allows today is no reason.
 - Rework a subsystem only when real friction shows, never as scheduled refactoring of quiet working code. Keep strict pre-merge durability and migration gates on daily drivers (DashCapture outbox, production D1, infrastructure).
 
