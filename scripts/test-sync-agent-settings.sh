@@ -63,7 +63,8 @@ done
 
 new_home existing
 other_hooks='{"Stop": [], "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "other"}]}]}'
-echo "{\"cleanupPeriodDays\": 30, \"hooks\": $other_hooks}" >"$home/.claude/settings.json"
+host_plugins='{"rust-analyzer-lsp@claude-plugins-official": false}'
+echo "{\"cleanupPeriodDays\": 30, \"hooks\": $other_hooks, \"enabledPlugins\": $host_plugins}" >"$home/.claude/settings.json"
 cat >"$home/.codex/config.toml" <<'TOML'
 model = "local-model"
 
@@ -73,6 +74,7 @@ TOML
 check "existing home syncs" run
 check "short Claude retention is raised" claude '.cleanupPeriodDays == 365'
 check "local Claude hooks survive next to the guard" hooks_are "$other_hooks"
+check "a plugin this host disabled stays disabled" claude ".enabledPlugins | contains($host_plugins)"
 check "local Codex keys survive" codex 'c["model"] == "local-model" and c["features"] == {"goals": False}'
 cp "$home/.claude/settings.json" "$home/claude.first"
 cp "$home/.codex/config.toml" "$home/codex.first"
