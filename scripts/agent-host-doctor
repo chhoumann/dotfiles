@@ -610,6 +610,8 @@ check_secret_argv() {
   count="$(ps -eo args= | awk '
     /agent-host-doctor/ { next }
     { line = tolower($0) }
+    # A reference such as X_TOKEN=deadbolt://vault/item/field names a secret, like a path does. Only that value is exempt.
+    { gsub(/[=[:space:]](deadbolt|op):\/\/[^[:space:]]+/, " /", line) }
     # An absolute path names a file that holds the secret, such as --token /run/x.token.
     line ~ /(^|[[:space:]])(--?(token|api[-_]?key|password|secret)(=|[[:space:]]+)[^\/[:space:]])/ { count++; next }
     line ~ /(^|[[:space:]])([a-z0-9_]*(token|api_key|password|secret))=[^[:space:]]+/ { count++ }
