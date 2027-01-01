@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Tests for agent-host-doctor. The host, services and logins are stubs and fixtures.
-# Usage: test-agent-host-doctor.sh [host|policy|logins]   (default: all, in parallel)
+# Usage: test-agent-host-doctor.sh [host|policy|report|logins]   (default: all, in parallel)
 set -euo pipefail
 
 if (($# == 0)); then
   "$0" host & host=$!
   "$0" policy & policy=$!
+  "$0" report & report=$!
   "$0" logins & logins=$!
   status=0
-  for pid in "$host" "$policy" "$logins"; do wait "$pid" || status=1; done
+  for pid in "$host" "$policy" "$report" "$logins"; do wait "$pid" || status=1; done
   exit "$status"
 fi
 section="$1"
@@ -22,7 +23,7 @@ umask 022
 zsh_bin="$(command -v zsh)"
 export HOME="$root/home" XDG_CONFIG_HOME="$root/home/.config" GIT_CONFIG_NOSYSTEM=1
 export AGENT_HOST_DOCTOR_PROC="$root/proc" AGENT_HOST_DOCTOR_SYS="$root/sys"
-export AGENT_HOST_DOCTOR_PSTORE="$root/pstore" AGENT_HOST_DOCTOR_MANAGED_SETTINGS="$root/managed.json"
+export AGENT_HOST_DOCTOR_PSTORE="$root/pstore" AGENT_HOST_DOCTOR_ETC="$root/etc"
 bin="$root/bin"
 real_python="$(command -v python3)"
 real_git="$(command -v git)"
@@ -36,7 +37,8 @@ done
 printf '#!/bin/sh\nPATH="%s" exec rm "$@"\n' "$PATH" >"$root/tools/rm"
 chmod +x "$root/tools/rm"
 export PATH="$bin:$root/tools"
-mkdir -p "$HOME/.claude" "$HOME/.codex" "$HOME/.config" "$AGENT_HOST_DOCTOR_PROC" "$AGENT_HOST_DOCTOR_SYS" "$AGENT_HOST_DOCTOR_PSTORE"
+mkdir -p "$HOME/.claude" "$HOME/.codex" "$HOME/.config" "$AGENT_HOST_DOCTOR_PROC" "$AGENT_HOST_DOCTOR_SYS" "$AGENT_HOST_DOCTOR_PSTORE" \
+  "$AGENT_HOST_DOCTOR_ETC/claude-code" "$AGENT_HOST_DOCTOR_ETC/codex"
 failures=0
 
 stub() {
@@ -76,7 +78,8 @@ expect() {
 
 stub df <<<"case \"\$2\" in /) d=/dev/root ;; *) d=\$(cat '$root/volume') ;; esac; printf 'h\n%s 1 1 1 34%% /\n' \"\$d\""
 echo /dev/data >"$root/volume"
-stub findmnt <<<"case \"\$*\" in *--fstab*) cat '$root/fstab' ;; *) cat '$root/mounted' ;; esac"
+stub findmnt <<<"case \"\$*\" in *--fstab*) cat '$root/fstab' ;; *'-T /tmp'*) cat '$root/tmp-type' ;; *) cat '$root/mounted' ;; esac"
+echo ext4 >"$root/tmp-type"
 printf '/ rw\n/data noatime\n/mnt/usb noauto\nnone sw\n' >"$root/fstab"
 printf '/\n/data\n/proc\n' >"$root/mounted"
 stub oomctl <<<"cat '$root/oomctl'"
@@ -86,6 +89,20 @@ echo 'Linux version' >"$root/kernel"
 : >"$root/oomd"
 stub systemctl <<<"case \"\$*\" in *show-environment*) echo PLAYWRIGHT_SKIP_BROWSER_GC=1 ;; esac"
 stub sudo <<<"cat '$root/lvs'"
+stub timedatectl <<<'echo yes'
+stub ss <<<"cat '$root/listeners'"
+# Loopback, the tailnet, CouchDB and a port that only ends in 5901.
+cat >"$root/listeners" <<'SS'
+LISTEN 0 5 127.0.0.1:5901 0.0.0.0:*
+LISTEN 0 5 127.0.0.53%lo:5902 0.0.0.0:*
+LISTEN 0 5 [::1]:5901 [::]:*
+LISTEN 0 5 [::ffff:127.0.0.1]:5903 *:*
+LISTEN 0 5 100.64.0.1:5904 0.0.0.0:*
+LISTEN 0 5 192.0.2.10%tailscale0:6080 0.0.0.0:*
+LISTEN 0 5 [fd7a:115c:a1e0::1]:5905 [::]:*
+LISTEN 0 5 *:5984 *:*
+LISTEN 0 5 0.0.0.0:15901 0.0.0.0:*
+SS
 stub zsh <<<"printf 'leak:\nplaywright:1\naliases:\nprobe:done\n' | sed '/^leak:\$/d'"
 stub ps <<<"cat '$root/ps'"
 echo init >"$root/ps"
@@ -122,8 +139,8 @@ PY
 t3_db full-access auto
 
 if [[ "$section" == host && "$(uname -s)" == Linux ]]; then
-  expect "a healthy host" root_disk=pass t3_storage=pass mounts=pass vdo_pool=skip hardware_watchdog=pass oomd=pass \
-    oom_kills=pass kernel_crashes=pass cli_tools=pass node_installs=pass codex_policy=pass claude_attribution=pass \
+  expect "a healthy host" root_disk=pass t3_storage=pass mounts=pass tmp_storage=pass:ext4 vdo_pool=skip hardware_watchdog=pass oomd=pass \
+    oom_kills=pass hung_tasks=pass clock_sync=pass vnc_exposure=pass kernel_crashes=pass git_tmp_packs=skip host_facts=skip cli_tools=pass node_installs=pass codex_policy=pass claude_attribution=pass \
     claude_policy=pass claude_retention=pass secret_env_shell=pass secret_env_processes=pass playwright_gc_guard=pass \
     user_services=pass platform_tools=pass "t3_runtime_mode=pass:latest=auto;auto=1,full-access=1" secret_argv=pass \
     agent_auth=skip codex_auth=pass claude_auth=pass
@@ -137,7 +154,7 @@ if [[ "$section" == host && "$(uname -s)" == Linux ]]; then
   stub findmnt <<<"case \"\$*\" in *--fstab*) exit 1 ;; *) cat '$root/mounted' ;; esac"
   expect "an fstab without entries gets a report" mounts=pass:0 claude_auth=pass
   stub findmnt <<<'exit 1'
-  expect "unreadable mounts warn" mounts=warn
+  expect "unreadable mounts warn" mounts=warn tmp_storage=warn
   # Like uutils coreutils, where sort follows the locale and comm compares bytes. comm checks
   # the order only after a line that is in one file, here /dev, which no fstab declares.
   printf '%s\n' / /var/tmp /data /dev /home/christian/archive /home/christian/Developer /home/christian/.cache /home/christian-old >"$root/mounted-paths"
@@ -149,7 +166,7 @@ if [[ "$section" == host && "$(uname -s)" == Linux ]]; then
     LC_ALL=en_US.UTF-8 expect "mounts in a locale that does not sort by bytes" mounts=fail:/srv/Backup
     rm "$bin/comm"
   fi
-  stub findmnt <<<"case \"\$*\" in *--fstab*) cat '$root/fstab' ;; *) cat '$root/mounted' ;; esac"
+  stub findmnt <<<"case \"\$*\" in *--fstab*) cat '$root/fstab' ;; *'-T /tmp'*) cat '$root/tmp-type' ;; *) cat '$root/mounted' ;; esac"
   stub df <<<'exit 1'
   status=0
   "$repo/scripts/agent-host-doctor" >"$root/report" 2>&1 || status=$?
@@ -168,10 +185,28 @@ if [[ "$section" == host && "$(uname -s)" == Linux ]]; then
   echo 'Out of memory: Killed process 1 (x)' >>"$root/kernel"
   echo 'Memory cgroup out of memory: Killed process 2 (y)' >>"$root/kernel"
   echo 'Killed /user.slice/x due to memory pressure' >"$root/oomd"
+  # Newer kernels name I/O waits, and add a line about the lock that is not another stall.
+  cat >>"$root/kernel" <<'LOG'
+INFO: task kworker/u64:2:8123 blocked for more than 122 seconds.
+INFO: task jbd2/dm-0-8:512 blocked in I/O wait for more than 1228 seconds.
+INFO: task rm:99 blocked for more than 245 seconds.
+INFO: task rm:99 is blocked on a mutex likely owned by task jbd2/dm-0-8:512.
+LOG
+  echo tmpfs >"$root/tmp-type"
+  stub timedatectl <<<'echo no'
+  stub chronyc <<<'echo "Leap status     : Not synchronised"'
+  cat >>"$root/listeners" <<'SS'
+LISTEN 0 5 0.0.0.0:5901 0.0.0.0:*
+LISTEN 0 5 *:6080 *:*
+LISTEN 0 5 [::]:5901 [::]:*
+LISTEN 0 5 100.128.0.1:5911 0.0.0.0:*
+LISTEN 0 5 [2001:db8::1]:5912 [::]:*
+SS
   touch "$AGENT_HOST_DOCTOR_PSTORE/dmesg-efi-1"
   t3_db auto full-access
-  expect "a broken host" root_disk=fail "t3_storage=fail:/dev/root" "mounts=fail:/data/home" "vdo_pool=fail:vdopool=91.20" \
-    "hardware_watchdog=warn:inactive=1" "oomd=fail:0" "oom_kills=warn:kernel=2,oomd=1" "kernel_crashes=fail:1 files*" \
+  expect "a broken host" root_disk=fail "t3_storage=fail:/dev/root" "mounts=fail:/data/home" tmp_storage=fail:tmpfs "vdo_pool=fail:vdopool=91.20" \
+    "hardware_watchdog=warn:inactive=1" "oomd=fail:0" "oom_kills=warn:kernel=2,oomd=1" \
+    "hung_tasks=warn:reports=3,longest=jbd2/dm-0-8:1228s" clock_sync=warn vnc_exposure=warn:5901,5911,5912,6080 "kernel_crashes=fail:1 files*" \
     "t3_runtime_mode=warn:latest=full-access;*"
 
   # The journal of a host that upgraded from systemd 259 holds both wordings, one per kill.
@@ -190,11 +225,30 @@ LOG
   : >"$root/kernel"
   # An old T3 database must not hide that the current one is missing.
   mv "$HOME/.t3/userdata/statev2.sqlite" "$HOME/.t3/userdata/state.sqlite"
-  expect "a host with less to read" vdo_pool=warn hardware_watchdog=warn:none oomd=fail oom_kills=warn t3_runtime_mode=warn
+  # Without rtcsync, chrony does not tell the kernel that it keeps the time.
+  stub chronyc <<<'echo "Leap status     : Normal"'
+  stub ss <<<'exit 1'
+  expect "a host with less to read" vdo_pool=warn hardware_watchdog=warn:none oomd=fail oom_kills=warn hung_tasks=skip \
+    clock_sync=pass vnc_exposure=warn t3_runtime_mode=warn
   stub sudo <<<'exit 1'
   t3_db
   expect "VDO without sudo warns, T3 without threads is skipped" vdo_pool=warn t3_runtime_mode=skip
   mkdir "$AGENT_HOST_DOCTOR_SYS/class" # No watchdog, so later cases do not depend on it.
+
+  # --- Leftover Git packs ---
+
+  pack() { # <repository> <MiB> [age]
+    mkdir -p "$HOME/Developer/$1/.git/objects/pack"
+    "$real_python" -c 'import os, sys; os.truncate(os.open(sys.argv[1], os.O_CREAT | os.O_WRONLY), int(sys.argv[2]) << 20)' \
+      "$HOME/Developer/$1/.git/objects/pack/tmp_pack_x$2" "$2"
+    [[ -z "${3-}" ]] || touch -d "$3" "$HOME/Developer/$1/.git/objects/pack/tmp_pack_x$2"
+  }
+  pack shop 5000 # A fetch that still runs.
+  pack shop 600 '2 days ago'
+  pack shop/node_modules/dep 5000 '2 days ago'
+  expect "a running fetch and small leftovers are fine" git_tmp_packs=pass:files=1,MiB=600
+  pack org/site 700 '2 days ago'
+  expect "large packs of killed fetches" git_tmp_packs=warn:files=2,MiB=1300
 
   # --- Tools ---
 
@@ -282,9 +336,9 @@ if [[ "$section" == policy ]]; then
   expect "invalid settings" claude_settings=fail
   echo '{}' >"$settings"
   expect "empty settings" claude_attribution=fail claude_policy=fail claude_retention=fail
-  echo '{"attribution":{"commit":"","pr":"","sessionUrl":false},"cleanupPeriodDays":365}' >"$AGENT_HOST_DOCTOR_MANAGED_SETTINGS"
+  echo '{"attribution":{"commit":"","pr":"","sessionUrl":false},"cleanupPeriodDays":365}' >"$AGENT_HOST_DOCTOR_ETC/claude-code/managed-settings.json"
   expect "managed settings count" claude_attribution=pass claude_policy=fail claude_retention=pass
-  rm "$AGENT_HOST_DOCTOR_MANAGED_SETTINGS"
+  rm "$AGENT_HOST_DOCTOR_ETC/claude-code/managed-settings.json"
   echo '{"attribution":false}' >"$settings"
   expect "boolean attribution" claude_attribution=fail
   jq '.attribution.pr = "stale"' "$repo/claude/settings.json" >"$settings"
@@ -305,7 +359,7 @@ if [[ "$section" == policy ]]; then
   git -C "$root/caller" config core.hooksPath .husky/_
   GIT_DIR="$root/caller/.git" expect "a repository's own hooks folder is fine" git_commit_msg_hook=pass
   git config --file "$HOME/.gitconfig.local" core.hooksPath "$hooks"
-  expect "a global hooks folder next to the hook" "git_commit_msg_hook=fail:core.hooksPath=$hooks"
+  expect "a global hooks folder next to the hook" 'git_commit_msg_hook=fail:core.hooksPath=~/.config/git/hooks'
   rm "$HOME/.gitconfig.local"
   stub git <<<"case \"\$*\" in *' commit '*) exec '$real_git' -c hook.strip-claude-attribution.enabled=false \"\$@\" ;; esac; exec '$real_git' \"\$@\""
   expect "a Git that ignores hooks in its config" git_commit_msg_hook=fail
@@ -321,7 +375,99 @@ if [[ "$section" == policy ]]; then
   export GIT_CONFIG_SYSTEM="$HOME/system"
   expect "the hook in the system config" git_commit_msg_hook=pass
   git config --file "$GIT_CONFIG_SYSTEM" core.hooksPath "$hooks"
-  expect "a system hooks folder next to the hook" "git_commit_msg_hook=fail:core.hooksPath=$hooks"
+  expect "a system hooks folder next to the hook" 'git_commit_msg_hook=fail:core.hooksPath=~/.config/git/hooks'
+fi
+
+if [[ "$section" == report ]]; then
+  # --- The caller's folder ---
+
+  # Python would import these, and node and codex would start with the project's settings.
+  mkdir "$root/project"
+  for module in sqlite3 tomllib collections PIL; do
+    echo "open('$root/imported', 'a').write('$module ')" >"$root/project/$module.py"
+  done
+  cp "$bin/codex" "$root/codex"
+  stub codex <<<"echo \"\$PWD\" >>'$root/folders'; exec '$root/codex' \"\$@\""
+  cd "$root/project"
+  expect "a doctor that starts in a project" "t3_runtime_mode=pass:latest=auto;*" codex_auth=pass
+  cd "$root"
+  mv "$root/codex" "$bin/codex"
+  if [[ ! -e "$root/imported" && "$(sort -u "$root/folders")" == / ]]; then
+    echo "PASS the project's files are not used"
+  else
+    echo "FAIL the project's files are not used: imported $(cat "$root/imported" 2>/dev/null), ran codex in $(sort -u "$root/folders")"
+    failures=$((failures + 1))
+  fi
+
+  # --- Redaction ---
+
+  # redacts "label" "text" "expected". The text reaches the report as the version of Codex.
+  redacts() {
+    local got
+    printf '%s' "$2" >"$root/version"
+    "$repo/scripts/agent-host-doctor" --json >"$root/report" 2>"$root/errors" || true
+    got="$(jq -r '.checks[] | select(.id == "versions") | .actual' "$root/report")"
+    got="${got#codex=}"
+    got="${got%;claude=*}"
+    if [[ "$got" == "$3" ]]; then
+      printf 'PASS redaction: %s\n' "$1"
+    else
+      printf 'FAIL redaction: %s: %q (expected %q) %s\n' "$1" "$got" "$3" "$(cat "$root/errors")"
+      failures=$((failures + 1))
+    fi
+  }
+  cp "$bin/codex" "$root/codex"
+  stub codex <<<"[ \"\$*\" != --version ] || exec cat '$root/version'; exec '$root/codex' \"\$@\""
+  dashes=-----
+  for kind in 'PRIVATE KEY' 'OPENSSH PRIVATE KEY' 'PGP PRIVATE KEY BLOCK'; do
+    begin="${dashes}BEGIN $kind$dashes" end="${dashes}END $kind$dashes"
+    redacts "$kind" "a $begin"$'\nMIIE/12\n'"$end b $begin"$'\nMIIE/34\n'"$end c" 'a [redacted] b [redacted] c'
+    redacts "$kind without its end" "a $begin"$'\nMIIE/12' 'a [redacted]'
+    redacts "$kind without its start" $'MIIE/12\n'"$end b" '[redacted] b'
+  done
+  public="${dashes}BEGIN CERTIFICATE$dashes"$'\nMIID\n'"${dashes}END CERTIFICATE$dashes"
+  redacts "a certificate is public" "$public" "$public"
+  redacts "IPv6" '2001:db8:0:1:2:3:4:5 [2001:db8::1]:443 fe80::1%eth0 at 2001:db8::1: addr:fd7a:115c:a1e0::1 ::ffff:192.0.2.10 64:ff9b::192.0.2.1 2001:db8::/32' \
+    'IP [IP]:443 IP%eth0 at IP: addr:IP IP IP IP/32'
+  redacts "IPv4" '192.0.2.10:80 at 192.0.2.10. Then' 'IP:80 at IP. Then'
+  redacts "MAC" 'aa:bb:cc:dd:ee:ff, 11-22-33-44-55-66: enx001122334455' 'MAC, MAC: enxMAC'
+  plain='12:30:45 ::1 [::]:5901 0000:00:1f.2 f32::MAX 2.1.357 2.54.0.123.gabc 2026-12-31 /data/home/tmp home-manager.service'
+  redacts "times, versions and names stay" "$plain" "$plain"
+  # shellcheck disable=SC2088  # The report has a tilde.
+  redacts "home folders" "$HOME/.codex/config.toml $HOME $HOME-old /home/ann/.ssh/id file:///Users/ann/x" \
+    "~/.codex/config.toml ~ $HOME-old ~/.ssh/id file://~/x"
+  # shellcheck disable=SC2088
+  redacts "project names" "$HOME/Developer/shop/a.ts:3 ~/orca/workspaces/shop/fix, ~/.t3/worktrees/shop/x ~/.t3/projects/shop ~/.t3/scratch/tax ~/.t3/userdata" \
+    '~/Developer/[redacted]:3 ~/orca/workspaces/[redacted], ~/.t3/worktrees/[redacted] ~/.t3/projects/[redacted] ~/.t3/scratch/[redacted] ~/.t3/userdata'
+  redacts "names made from paths" "/tmp/claude-1000/-home-ann-Developer-shop home-$(id -un)-data.mount" \
+    '/tmp/claude-1000/-home-[redacted] home-USER-data.mount'
+  mv "$root/codex" "$bin/codex"
+
+  # --- Host facts ---
+
+  facts="$AGENT_HOST_DOCTOR_ETC/claude-code/CLAUDE.md" codex_facts="$AGENT_HOST_DOCTOR_ETC/codex/config.toml"
+  # shellcheck disable=SC2016  # Markdown.
+  printf '# This host: "box"\n\n- Use `nix`.\n' >"$facts"
+  expect "host facts only for Claude Code" "host_facts=fail:Codex has none"
+  { echo "developer_instructions = '''"; cat "$facts"; echo "'''"; } >"$codex_facts"
+  expect "the same host facts" host_facts=pass
+  echo '- New.' >>"$facts"
+  expect "an old copy for Codex" "host_facts=fail:Codex reads $codex_facts"
+  : >"$facts"
+  expect "host facts only for Codex" "host_facts=fail:Claude Code has none"
+  printf '# Facts\n' >"$facts"
+  printf 'developer_instructions = "# Facts\\n"\n' >"$codex_facts"
+  mkdir "$root/codex-home"
+  { echo 'developer_instructions = "Be brief."'; cat "$HOME/.codex/config.toml"; } >"$root/codex-home/config.toml"
+  CODEX_HOME="$root/codex-home" expect "a user's Codex config that replaces the host facts" \
+    "host_facts=fail:Codex reads $root/codex-home/config.toml"
+  echo 'token = "placeholder' >"$codex_facts"
+  expect "an invalid system config is not echoed" "host_facts=fail:unreadable: $codex_facts"
+  printf '\377\n' >"$facts"
+  expect "host facts that are not UTF-8" "host_facts=fail:unreadable: $facts" claude_auth=pass
+  chmod 000 "$facts"
+  [[ "$(id -u)" == 0 ]] || expect "host facts that only root can read" "host_facts=fail:unreadable: $facts" claude_auth=pass
+  rm "$facts" "$codex_facts"
 fi
 
 if [[ "$section" == logins ]]; then

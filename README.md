@@ -179,9 +179,11 @@ It also adds `-collect-test-diagnostics never` to an agent's `test` and `test-wi
 
 The wrapper does not cover `/usr/bin/xcodebuild`, `xcrun xcodebuild`, or tools that call them.
 
+All tmux sessions of a user share one server, which keeps the environment of whoever started it. `tmux.conf` removes the variables of an agent's session from it. Each tmux session then takes only the names that the guards look for from whoever starts it or attaches to it, so the guards still cover an agent's own tmux session and never a person's. They do not cover a window that an agent opens in a person's session.
+
 ### Agent host health
 
-`agent-host-doctor` checks the host, agent policy, environment and logins without printing secrets. `--json` gives the same report as JSON. On macOS, `./scripts/doctor.sh` checks the Homebrew and dotfiles setup and then runs it.
+`agent-host-doctor` checks the host, agent policy, environment and logins without printing secrets. `--json` gives the same report as JSON. Both replace private keys, home folders, project names, and IP and MAC addresses in the values. On macOS, `./scripts/doctor.sh` checks the Homebrew and dotfiles setup and then runs it.
 
 ### Codex through a proxy
 
