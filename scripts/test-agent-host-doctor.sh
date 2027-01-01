@@ -463,6 +463,10 @@ if [[ "$section" == report ]]; then
     "host_facts=fail:Codex reads $root/codex-home/config.toml"
   echo 'token = "placeholder' >"$codex_facts"
   expect "an invalid system config is not echoed" "host_facts=fail:unreadable: $codex_facts"
+  printf '\377\n' >"$facts"
+  expect "host facts that are not UTF-8" "host_facts=fail:unreadable: $facts" claude_auth=pass
+  chmod 000 "$facts"
+  [[ "$(id -u)" == 0 ]] || expect "host facts that only root can read" "host_facts=fail:unreadable: $facts" claude_auth=pass
   rm "$facts" "$codex_facts"
 fi
 

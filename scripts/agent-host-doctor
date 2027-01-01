@@ -418,17 +418,16 @@ import tomllib
 from pathlib import Path
 
 claude, *configs = map(Path, sys.argv[1:])
-facts = claude.read_text("utf-8") if claude.exists() else ""
 codex, state = "", "Codex has none"
-for path in configs:
-    try:
-        config = tomllib.loads(path.read_text("utf-8"))
-    except FileNotFoundError:
-        continue
-    except (OSError, ValueError):
-        sys.exit(print(f"unreadable: {path}"))  # The parser message can quote file content.
-    if "developer_instructions" in config:
-        codex, state = config["developer_instructions"], f"Codex reads {path}"
+path = claude
+try:
+    facts = path.read_text("utf-8") if path.exists() else ""
+    for path in configs:
+        config = tomllib.loads(path.read_text("utf-8")) if path.exists() else {}
+        if "developer_instructions" in config:
+            codex, state = config["developer_instructions"], f"Codex reads {path}"
+except (OSError, ValueError):
+    sys.exit(print(f"unreadable: {path}"))  # The parser message can quote file content.
 print("ok" if facts == codex else state if facts else "Claude Code has none")
 PY
   )"
