@@ -82,6 +82,23 @@ fi
 "$skills_dir/scripts/bootstrap-agents-fsn1.sh"
 REMOTE
 
+step "sync repository instructions"
+henosia_agents="$HOME/Developer/henosia/henosia-client/AGENTS.md"
+if [[ ! -f "$henosia_agents" ]]; then
+  echo "missing local Henosia AGENTS.md: $henosia_agents" >&2
+  exit 1
+fi
+ssh "$host" 'mkdir -p "$HOME/Developer/henosia/henosia-client"'
+rsync -a "$henosia_agents" "$host:Developer/henosia/henosia-client/AGENTS.md"
+ssh "$host" '
+  set -euo pipefail
+  source="$HOME/Developer/henosia/henosia-client/AGENTS.md"
+  for worktree in "$HOME/.t3/worktrees/henosia-client"/*; do
+    [ -d "$worktree" ] || continue
+    install -m 644 "$source" "$worktree/AGENTS.md"
+  done
+'
+
 step "verify agent host"
 ssh "$host" 'skills-sync doctor --source "$HOME/Developer/skills" --json && agent-host-doctor --json'
 

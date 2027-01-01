@@ -7,6 +7,49 @@
 // custom settings, run `zed: open default settings` from the
 // command palette (cmd-shift-p / ctrl-shift-p)
 {
+  "ssh_connections": [
+    {
+      "host": "agents-fsn1",
+      "args": [],
+      "projects": [
+        {
+          "paths": [
+            "/data/home/tmp/attach-demo"
+          ]
+        },
+        {
+          "paths": [
+            "/data/home/tmp/attach-pdf-hillclimb"
+          ]
+        },
+        {
+          "paths": [
+            "/data/home/tmp/henosia-connector-ux-build-2026-09-11-screens/./"
+          ]
+        },
+        {
+          "paths": [
+            "/data/home/tmp/quickadd-research.tOQpNz"
+          ]
+        },
+        {
+          "paths": [
+            "/home/christian/.config/henosia-dev"
+          ]
+        },
+        {
+          "paths": [
+            "/home/christian/Developer/henosia/henosia-client"
+          ]
+        },
+        {
+          "paths": [
+            "/home/christian/Developer/skills"
+          ]
+        }
+      ]
+    }
+  ],
   "tabs": {
     "file_icons": false,
     "git_status": true
