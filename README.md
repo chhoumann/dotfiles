@@ -177,6 +177,8 @@ The same wrapper adds `-packageAuthorizationProvider netrc` to an agent's calls 
 
 It also adds `-collect-test-diagnostics never` to an agent's `test` and `test-without-building` runs, because `xcodebuild` can otherwise collect Simulator diagnostics for minutes after a failed test. The error, the crash message, the test logs and the crash report in `~/Library/Logs/DiagnosticReports` stay. Pass `-collect-test-diagnostics on-failure` to get the Simulator logs in the `.xcresult`.
 
+For everyone, not only in an agent's shell, the wrapper stops a command with `-allowProvisioningUpdates` if the screen is locked or Xcode's cached account list is empty. Xcode 27 empties that list when it cannot reach the keychain behind a locked screen, and every later signed build then fails with `No Accounts`. An agent's command over SSH carries none of the variables that identify it, so this check does not look for them. [docs/xcodebuild-guard.md](docs/xcodebuild-guard.md) has the cause and the repair.
+
 The wrapper does not cover `/usr/bin/xcodebuild`, `xcrun xcodebuild`, or tools that call them.
 
 All tmux sessions of a user share one server, which keeps the environment of whoever started it. `tmux.conf` removes the variables of an agent's session from it. Each tmux session then takes only the names that the guards look for from whoever starts it or attaches to it, so the guards still cover an agent's own tmux session and never a person's. They do not cover a window that an agent opens in a person's session.

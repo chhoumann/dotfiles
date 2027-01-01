@@ -1,5 +1,7 @@
 #!/bin/sh
-# Linked as ~/.local/bin/xcodebuild on macOS. Changes three things in a coding agent's shell:
+# Linked as ~/.local/bin/xcodebuild on macOS. For everyone, it stops a signed build that Xcode could
+# not sign, as the check for -allowProvisioningUpdates below explains. It changes three more things in
+# a coding agent's shell:
 # - xcodebuild prints "TEST SUCCEEDED" and exits with 0 even if no test matches -only-testing. Such
 #   a run fails instead.
 # - To download a package's binary, xcodebuild looks for a login in the keychain, and waits forever
@@ -27,6 +29,92 @@ if [ -z "$real" ]; then
   echo "xcodebuild is not installed" >&2
   exit 127
 fi
+
+# While the screen is locked, Xcode 27 cannot read its login from the keychain, and then empties its
+# own account list, which breaks every later signed build. docs/xcodebuild-guard.md has the details.
+# This check only reads. It comes before the check for an agent, because a command over SSH carries
+# none of the variables that identify one.
+for arg do
+  [ "$arg" = -allowProvisioningUpdates ] || continue
+  python=/usr/bin/python3
+  [ -x "$python" ] || python=python3
+  PATH="$PATH:/usr/sbin" "$python" -I - "$(uname -s)" <<'PYTHON' || exit 64
+import ctypes
+import os
+import plistlib
+import subprocess
+import sys
+
+
+def window_server_session():
+    """This login session, or None outside the GUI session, for example over SSH."""
+    path = "/System/Library/Frameworks/{0}.framework/{0}"
+    graphics = ctypes.CDLL(path.format("CoreGraphics"))
+    foundation = ctypes.CDLL(path.format("CoreFoundation"))
+    pointer, integer = ctypes.c_void_p, ctypes.c_long
+    for function, result, arguments in (
+        (graphics.CGSessionCopyCurrentDictionary, pointer, []),
+        (foundation.CFPropertyListCreateData, pointer, [pointer, pointer, integer, ctypes.c_ulong, pointer]),
+        (foundation.CFDataGetBytePtr, pointer, [pointer]),
+        (foundation.CFDataGetLength, integer, [pointer]),
+    ):
+        function.restype, function.argtypes = result, arguments
+    session = graphics.CGSessionCopyCurrentDictionary()
+    if not session:
+        return None
+    binary_format = 200  # kCFPropertyListBinaryFormat_v1_0
+    data = foundation.CFPropertyListCreateData(None, session, binary_format, 0, None)
+    if not data:
+        return None
+    return plistlib.loads(ctypes.string_at(foundation.CFDataGetBytePtr(data), foundation.CFDataGetLength(data)))
+
+
+def console_sessions():
+    return plistlib.loads(subprocess.check_output(["ioreg", "-n", "Root", "-d1", "-a"]))["IOConsoleUsers"]
+
+
+def screen_is_locked():
+    stand_in = os.environ.get("XCODEBUILD_GUARD_SCREEN_LOCKED")  # For tests: 1 or 0.
+    if stand_in:
+        return stand_in == "1"
+    if sys.argv[1] != "Darwin":
+        return False
+    sessions = []
+    try:
+        sessions = [window_server_session()]
+    except Exception:
+        pass
+    try:
+        if not any(sessions):
+            sessions = console_sessions()
+        return any(session.get("CGSSessionScreenIsLocked") for session in sessions)
+    except Exception:
+        return False
+
+
+def has_accounts():
+    path = os.environ.get("XCODEBUILD_GUARD_XCODE_PLIST")  # For tests.
+    try:
+        with open(path or os.path.expanduser("~/Library/Preferences/com.apple.dt.Xcode.plist"), "rb") as file:
+            accounts = plistlib.load(file)["DVTDeveloperAccountManagerAppleIDLists"]["IDE.Identifiers.Prod"]
+    except Exception:  # Not shown, because it could quote the file.
+        return False
+    return isinstance(accounts, list) and len(accounts) > 0
+
+
+if screen_is_locked():
+    sys.exit("""xcodebuild: stopped before Xcode started: the macOS screen is locked.
+This signed build (-allowProvisioningUpdates) must wait until the screen is unlocked. Then run it again.
+The owner does not need to sign in to Xcode again, so do not ask for that.""")
+if not has_accounts():
+    sys.exit("""xcodebuild: stopped before Xcode started: Xcode's cached account list is empty or missing.
+The list is DVTDeveloperAccountManagerAppleIDLists["IDE.Identifiers.Prod"] in com.apple.dt.Xcode.plist.
+Do not ask the owner to sign in to Xcode first. An earlier signed build on a locked screen probably
+emptied the list, and the login in the keychain is then still intact.
+To repair it, follow docs/xcodebuild-guard.md in chhoumann/dotfiles.""")
+PYTHON
+  break
+done
 
 # What each agent sets in the shells it starts, as in scripts/gh.
 agent="${CLAUDECODE-}${CODEX_THREAD_ID-}${ANTIGRAVITY_CONVERSATION_ID-}${GEMINI_CLI-}${CURSOR_AGENT-}"
