@@ -32,7 +32,10 @@ case "\$*" in
   *" --jq "*headRefOid*)
     printf '<%s>' "\$@" | sed '1!d; s/<--json>.*/ asked/' >>"\$GH_TEST_LOG"
     for filter do :; done
-    exec jq -r "\$filter" "\$GH_TEST_PR" ;;
+    while [ "\$1" != --json ]; do shift; done
+    fields="\$(jq --arg fields "\$2" 'with_entries(select(.key | IN(\$fields | split(",")[])))' "\$GH_TEST_PR")" || exit
+    printf '%s' "\$fields" | jq -r "\$filter"
+    exit ;;
 esac
 { [ \$# -eq 0 ] || printf '<%s>' "\$@"; echo "\${GH_TOKEN:+ token=\$GH_TOKEN}"; } >>"\$GH_TEST_LOG"
 case "\${1-}" in
@@ -311,11 +314,13 @@ head=0123456789abcdef0123456789abcdef01234567
 other=89abcdef0123456789abcdef0123456789abcdef
 record="Independent review: no open blockers at $head, https://example.com/review"
 
-# pull <additions> <deletions> [<jq change>]: what GitHub answers about the pull request.
+# pull <additions> <deletions> [<jq change>]: what GitHub answers about the pull request. The owner
+# writes it and its comments, unless the change says otherwise.
 pull() {
   jq -n --arg head "$head" --arg other "$other" --arg record "$record" "{additions: $1, deletions: $2,
     url: \"https://github.com/chhoumann/r/pull/12\", state: \"OPEN\", headRefOid: \$head, body: \"Text\",
-    comments: [], commits: [{messageHeadline: \"feat: x\", messageBody: \"\"}]} | ${3:-.}" >"$root/pull.json"
+    author: {login: \"chhoumann\"}, comments: [], commits: [{messageHeadline: \"feat: x\", messageBody: \"\"}]}
+    | ${3:-.} | .comments[] |= {authorAssociation: \"OWNER\"} + ." >"$root/pull.json"
 }
 # asks <refused or merged> <name> [<arguments>]: whether the merge reaches gh after one question.
 asks() {
@@ -368,6 +373,15 @@ refused|a comment with a blocker against the description|.body = \$record | .com
 merged|a comment without blockers against the description|.body = "Independent review: 1 open blocker at \(\$head)" | .comments = [{body: \$record}]
 merged|a newer record of another commit|.comments = [{body: \$record}, {body: "Independent review: 1 open blocker at \(\$other)"}]
 merged|a newer placeholder|.comments = [{body: \$record}, {body: "Independent review: no open blockers at \(\$head), <reviewer; no private link or session name>"}]
+refused|a comment by NONE|.comments = [{body: \$record, authorAssociation: "NONE"}]
+refused|a comment by a CONTRIBUTOR|.comments = [{body: \$record, authorAssociation: "CONTRIBUTOR"}]
+refused|a comment by a COLLABORATOR|.comments = [{body: \$record, authorAssociation: "COLLABORATOR"}]
+refused|a comment without an association|.comments = [{body: \$record, authorAssociation: null}]
+refused|the description by someone else|.author.login = "someone" | .body = \$record
+refused|the description by an app|.author.login = "app/chhoumann" | .body = \$record
+refused|the description without an author|.author = null | .body = \$record
+merged|the owner's comment on someone else's pull request|.author.login = "someone" | .comments = [{body: \$record}]
+merged|a blocker by someone else after the owner's record|.comments = [{body: \$record}, {body: "Independent review: 1 open blocker at \(\$head)", authorAssociation: "NONE"}]
 refused|a quoted record|.body = "> \(\$record)"
 merged|a merged pull request|.state = "MERGED"
 merged|a repository of someone else|.url = "https://github.com/o/r/pull/12"
@@ -447,6 +461,6 @@ cat "$root"/client-* "$root/merge" >"$root/5"
 group 6 test_real_gh >"$root/6" 2>&1 # Changes the home, so it runs alone.
 cat "$root"/[1-6]
 group 7 measure_overhead
-is "every test ran" 292 "$(cat "$root"/[1-6] | grep -cE '^(PASS|FAIL) ')" | tee "$root/7"
+is "every test ran" 301 "$(cat "$root"/[1-6] | grep -cE '^(PASS|FAIL) ')" | tee "$root/7"
 echo "$(cat "$root"/[1-7] | grep -c '^PASS ') passed, $(cat "$root"/[1-7] | grep -c '^FAIL ') failed"
 ! grep -q '^FAIL ' "$root"/[1-7]
