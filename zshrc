@@ -234,22 +234,9 @@ alias c="code"
 alias ci="code-insiders"
 alias ccc="pbcopy"
 alias gdash="gh extension exec dash"
-# Update everything (behavior configured in config/topgrade/topgrade.toml),
-# then print an AI digest of the version bumps that matter on this machine
-# (scripts/update-digest.sh). macOS system updates are excluded; run those
-# deliberately via `tgos`.
-if command -v topgrade >/dev/null 2>&1; then
-  tgall() {
-    local state="${TGALL_STATE:-$HOME/.local/state/tgall}" rc
-    mkdir -p "$state"
-    "${DOTFILES_DIR}/scripts/pkg-manifest.sh" > "$state/manifest.before"
-    topgrade "$@"
-    rc=$?
-    "${DOTFILES_DIR}/scripts/pkg-manifest.sh" > "$state/manifest.after"
-    "${DOTFILES_DIR}/scripts/update-digest.sh" "$state/manifest.before" "$state/manifest.after"
-    return $rc
-  }
-fi
+# Update everything (behavior configured in config/topgrade/topgrade.toml).
+# macOS system updates are excluded; run those deliberately via `tgos`.
+command -v topgrade >/dev/null 2>&1 && alias tgall="topgrade"
 alias tgos='sudo softwareupdate --install --all'
 alias brewdrift="${DOTFILES_DIR}/scripts/brew-drift.sh"
 command -v bat >/dev/null 2>&1 && alias cat="bat"

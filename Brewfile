@@ -7,7 +7,6 @@
 
 # Taps
 tap "chhoumann/tap"
-tap "chhoumann/wribe"
 tap "jnsahaj/lumen"
 tap "steipete/tap"
 tap "mobai-app/tap" if OS.mac? && Hardware::CPU.arm?
@@ -134,7 +133,6 @@ cask "google-chrome"    # Web browser
 # ============================================================
 
 cask "mac-mouse-fix"  # Better mouse
-cask "chhoumann/wribe/wribe", trusted: true # AI transcription
 cask "temurin@11"     # Java 11 runtime
 
 cask "cleanshot"      # Screenshots
