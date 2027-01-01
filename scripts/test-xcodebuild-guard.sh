@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for the xcodebuild wrapper: an agent's -only-testing run that executes no test fails, an
 # agent's call that opens a project gets -packageAuthorizationProvider netrc, an agent's test run
-# gets -collect-test-diagnostics never, and everything else behaves as without the wrapper.
+# gets -collect-test-diagnostics never, anyone's signed build stops on a locked screen or without an
+# Xcode account, and everything else behaves as without the wrapper.
 # xcodebuild is a stub that prints what Xcode 27.0 (27A266a) printed for the same selectors, so this
 # also runs on Linux.
 # shellcheck disable=SC2016  # Child shells expand these.
@@ -103,14 +104,14 @@ run() {
 package=(-scheme ReproPkg -destination platform=macOS)
 
 # result <who...> -- <arguments>: prints each different result that the interpreters give, so
-# normally one: the exit status, whether the guard failed the run, and what the stub got.
+# normally one: the exit status, whether the guard failed or stopped the run, and what the stub got.
 result() {
   local interpreter who=()
   while [[ "$1" != -- ]]; do who+=("$1"); shift; done
   shift
   for interpreter in "${interpreters[@]}"; do
     run "${who[@]}" "$interpreter" "$bin/xcodebuild" "$@"
-    echo "$status $(grep -o 'failed by the agent guard: .*' <<<"$output" || echo 'no message') $calls$(ls "$tmp")"
+    echo "$status $(grep -oE '(failed by the agent guard|stopped before Xcode started): .*' <<<"$output" || echo 'no message') $calls$(ls "$tmp")"
   done | sort -u
 }
 all() { printf '<%s>' "$@"; }
@@ -337,6 +338,159 @@ Check the -only-testing selector. Without a match, xcodebuild still prints TEST 
   XCTest: -only-testing:Target/Class/testMethod" "$output"
 }
 
+account_id=00000000-0000-4000-8000-00005e471e10
+account_email=sentinel@example.com
+
+# Xcode settings with and without accounts. The ones without still contain the account elsewhere.
+write_settings() {
+  python3 -I - "$1" "$account_id" "$account_email" <<'PYTHON'
+import plistlib, sys
+folder, identifier, username = sys.argv[1:]
+key, prod, account = "DVTDeveloperAccountManagerAppleIDLists", "IDE.Identifiers.Prod", dict(identifier=identifier, username=username)
+for name, lists in {
+    "accounts": {key: {prod: [account]}},
+    "empty-list": {key: {prod: [], "IDE.Prod": [account]}},
+    "no-list": {key: {"IDE.Prod": [account]}},
+    "not-a-list": {key: {prod: account}},
+    "no-key": {"Other": [account]},
+}.items():
+    for format in plistlib.FMT_BINARY, plistlib.FMT_XML:
+        with open(f"{folder}/{name}-{format.name}.plist", "wb") as file:
+            plistlib.dump(lists, file, fmt=format)
+with open(f"{folder}/malformed.plist", "w") as file:
+    file.write(f'<plist><dict><key>{key}</key><string>{identifier} {username}')
+PYTHON
+}
+locked="64 stopped before Xcode started: the macOS screen is locked. "
+no_accounts="64 stopped before Xcode started: Xcode's cached account list is empty or missing. "
+
+test_signed_build() {
+  local settings="$root/test_signed_build" agent name added who file call args seen=
+  local signed=(build "${package[@]}" -allowProvisioningUpdates)
+  write_settings "$settings"
+  for agent in '' CLAUDECODE=1 ORCA_AGENT_SESSION_ID=1; do
+    who=("${person[@]}") name="without an agent's variables" added=
+    [[ -z "$agent" ]] || { who+=("$agent"); name="with $agent" added="$netrc"; }
+    unlocked() { who+=(XCODEBUILD_GUARD_SCREEN_LOCKED=0 "XCODEBUILD_GUARD_XCODE_PLIST=$settings/$1.plist"); }
+
+    for file in accounts-FMT_BINARY empty-list-FMT_BINARY; do
+      unlocked "$file"
+      is "$name, locked screen, $file: a signed build stops" "$locked" \
+        "$(result "${who[@]}" XCODEBUILD_GUARD_SCREEN_LOCKED=1 -- "${signed[@]}")"
+      is "$name, locked screen, $file: a signed export stops" "$locked" \
+        "$(result "${who[@]}" XCODEBUILD_GUARD_SCREEN_LOCKED=1 -- -exportArchive -allowProvisioningUpdates)"
+      run "${who[@]}" XCODEBUILD_GUARD_SCREEN_LOCKED=1 "$bin/xcodebuild" "${signed[@]}"
+      seen+="$output"
+    done
+    for file in {empty-list,no-list,not-a-list,no-key}-FMT_{BINARY,XML} malformed does-not-exist; do
+      unlocked "$file"
+      is "$name, $file: a signed build stops" "$no_accounts" "$(result "${who[@]}" -- "${signed[@]}")"
+      run "${who[@]}" "$bin/xcodebuild" "${signed[@]}"
+      seen+="$output"
+    done
+    for file in accounts-FMT_{BINARY,XML}; do
+      unlocked "$file"
+      is "$name, $file: a signed build passes" "0 no message $added$(all "${signed[@]}")" \
+        "$(result "${who[@]}" -- "${signed[@]}")"
+      run "${who[@]}" "$bin/xcodebuild" "${signed[@]}"
+      is "$name, $file: a signed build prints only what xcodebuild prints" "** BUILD SUCCEEDED **" "$output"
+      seen+="$output"
+    done
+
+    # Without the exact option, neither the screen nor the accounts matter.
+    unlocked empty-list-FMT_BINARY
+    who+=(XCODEBUILD_GUARD_SCREEN_LOCKED=1)
+    for call in "build -destination generic/platform=iOS" "build -allowProvisioningDeviceRegistration" \
+      "build -allowProvisioningUpdates=YES"; do
+      read -ra args <<<"$call"
+      is "$name, locked screen and no accounts: ${args[*]}" "0 no message $added$(all "${args[@]}")" \
+        "$(result "${who[@]}" -- "${args[@]}")"
+    done
+    is "$name, locked screen and no accounts: a simulator test" \
+      "0 no message $added${agent:+$never}$(all test "${package[@]}")" "$(result "${who[@]}" -- test "${package[@]}")"
+    for call in -version -showsdks; do
+      is "$name, locked screen and no accounts: $call" "0 no message $(all "$call")" "$(result "${who[@]}" -- "$call")"
+    done
+  done
+  is "no output contains an account" 0 "$(grep -cF -e "$account_id" -e "$account_email" <<<"$seen" || true)"
+
+}
+
+# Without a stand-in for the file, macOS reads the settings through defaults, and the file in the
+# home folder only if that fails. The stubs keep the settings of a real Mac out of this.
+test_settings_source() {
+  local dir="$root/test_settings_source" defaults file expected
+  local fake="$dir/bin" settings="$dir/home/Library/Preferences/com.apple.dt.Xcode.plist"
+  mkdir -p "$fake" "${settings%/*}"
+  write_settings "$dir"
+  printf '#!/bin/sh\necho Darwin\n' >"$fake/uname"
+  printf '#!/bin/sh\n[ "$*" = "export com.apple.dt.Xcode -" ] && cat "$DEFAULTS_TEST_OUTPUT" && exit\necho "%s" >&2\nexit 1\n' \
+    "$account_id" >"$fake/defaults"
+  chmod +x "$fake/uname" "$fake/defaults"
+  while read -r defaults file expected; do
+    rm -f "$settings"
+    [[ "$file" == none ]] || cp "$dir/$file-FMT_BINARY.plist" "$settings"
+    local who=("${person[@]}" HOME="$dir/home" PATH="$fake:$bin:$stub:$PATH" XCODEBUILD_GUARD_SCREEN_LOCKED=0
+      DEFAULTS_TEST_OUTPUT="$dir/$defaults-FMT_XML.plist")
+    [[ "$expected" == stops ]] && expected="$no_accounts" || expected="0 no message $(all -allowProvisioningUpdates)"
+    is "defaults: $defaults, file: $file" "$expected" "$(result "${who[@]}" -- -allowProvisioningUpdates)"
+    run "${who[@]}" "$bin/xcodebuild" -allowProvisioningUpdates
+    is "defaults: $defaults, file: $file: no output contains an account" 0 "$(grep -cF "$account_id" <<<"$output" || true)"
+  done <<'CASES'
+accounts none passes
+empty-list accounts stops
+fails accounts passes
+fails none stops
+CASES
+}
+
+test_signed_build_message() {
+  local who=("${person[@]}" "XCODEBUILD_GUARD_XCODE_PLIST=$root/does-not-exist")
+  local command=("$bash_bin" -c '"$0" build -allowProvisioningUpdates 2>&1 >/dev/null' "$bin/xcodebuild")
+  run "${who[@]}" XCODEBUILD_GUARD_SCREEN_LOCKED=1 "${command[@]}"
+  is "the message for a locked screen on stderr" \
+    "xcodebuild: stopped before Xcode started: the macOS screen is locked.
+This signed build (-allowProvisioningUpdates) must wait until the screen is unlocked. Then run it again.
+The owner does not need to sign in to Xcode again, so do not ask for that." "$output"
+  run "${who[@]}" XCODEBUILD_GUARD_SCREEN_LOCKED=0 "${command[@]}"
+  is "the message for no accounts on stderr" \
+    "xcodebuild: stopped before Xcode started: Xcode's cached account list is empty or missing.
+The list is DVTDeveloperAccountManagerAppleIDLists[\"IDE.Identifiers.Prod\"] in com.apple.dt.Xcode.plist.
+Do not ask the owner to sign in to Xcode first. An earlier signed build on a locked screen probably
+emptied the list, and the login in the keychain is then still intact.
+To repair it, follow docs/xcodebuild-guard.md in chhoumann/dotfiles." "$output"
+  is "the repair document exists" yes "$([[ -s "$repo/docs/xcodebuild-guard.md" ]] && echo yes)"
+}
+
+# Linux has no CoreGraphics, so there the wrapper asks ioreg, as it does over SSH on macOS. On macOS
+# this would read the real screen.
+test_ioreg() {
+  local fake="$root/test_ioreg/bin" name expected root_keys
+  local locked_user='<dict><key>CGSSessionScreenIsLocked</key><true/></dict>' user='<dict/>'
+  mkdir "$fake"
+  write_settings "$root/test_ioreg"
+  printf '#!/bin/sh\necho Darwin\n' >"$fake/uname"
+  printf '#!/bin/sh\n[ "$*" = "-n Root -d1 -a" ] && cat "$IOREG_TEST_OUTPUT"\n' >"$fake/ioreg"
+  chmod +x "$fake/uname" "$fake/ioreg"
+  while IFS='|' read -r name expected root_keys; do
+    [[ "$expected" == stops ]] && expected="$locked" || expected="0 no message $(all -allowProvisioningUpdates)"
+    echo "<plist version=\"1.0\"><dict>$root_keys</dict></plist>" >"$fake/output"
+    [[ "$name" != "ioreg fails" ]] || rm "$fake/output"
+    is "ioreg: $name" "$expected" "$(result "${person[@]}" PATH="$fake:$bin:$stub:$PATH" \
+      IOREG_TEST_OUTPUT="$fake/output" XCODEBUILD_GUARD_XCODE_PLIST="$root/test_ioreg/accounts-FMT_XML.plist" \
+      -- -allowProvisioningUpdates)"
+  done <<CASES
+login window, no list of users|stops|<key>IOConsoleLocked</key><true/>
+login window, empty list of users|stops|<key>IOConsoleLocked</key><true/><key>IOConsoleUsers</key><array/>
+locked|stops|<key>IOConsoleLocked</key><true/><key>IOConsoleUsers</key><array>$locked_user</array>
+unlocked|passes|<key>IOConsoleLocked</key><false/><key>IOConsoleUsers</key><array>$user</array>
+unlocked, another user is locked|passes|<key>IOConsoleLocked</key><false/><key>IOConsoleUsers</key><array>$locked_user</array>
+no console state, locked user after an unknown item|stops|<key>IOConsoleUsers</key><array><string>non-dict</string>$locked_user</array>
+no console state, unlocked user|passes|<key>IOConsoleUsers</key><array>$user</array>
+ioreg fails|passes|
+CASES
+}
+
 test_real_xcodebuild() {
   local copy="$root/copy" expected=0
   mkdir "$copy"
@@ -349,11 +503,17 @@ test_real_xcodebuild() {
 }
 
 groups=(test_xcode_27 test_arguments test_no_summary test_straight_through test_package_provider
-  test_diagnostics test_status_and_streams test_shells test_message test_real_xcodebuild)
+  test_diagnostics test_status_and_streams test_shells test_message test_signed_build
+  test_settings_source test_signed_build_message test_real_xcodebuild)
+count=$((496 + 4 * ${#interpreters[@]}))
+if [[ "$(uname -s)" != Darwin ]]; then
+  groups+=(test_ioreg)
+  count=$((count + 8))
+fi
 for name in "${groups[@]}"; do group "$name" & done
 wait
 results="$(for name in "${groups[@]}"; do cat "$root/$name/results"; done)"
-results+=$'\n'"$(is "every test ran" $((412 + 4 * ${#interpreters[@]})) "$(grep -cE '^(PASS|FAIL) ' <<<"$results")")"
+results+=$'\n'"$(is "every test ran" "$count" "$(grep -cE '^(PASS|FAIL) ' <<<"$results")")"
 printf '%s\n' "$results"
 echo "$(grep -c '^PASS ' <<<"$results") passed, $(grep -c '^FAIL ' <<<"$results") failed"
 ! grep -q '^FAIL ' <<<"$results"
