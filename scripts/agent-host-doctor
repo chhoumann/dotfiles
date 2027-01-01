@@ -27,7 +27,11 @@ linux=false
 proc="${AGENT_HOST_DOCTOR_PROC:-/proc}"
 sys="${AGENT_HOST_DOCTOR_SYS:-/sys}"
 pstore="${AGENT_HOST_DOCTOR_PSTORE:-/var/lib/systemd/pstore}"
-managed_settings="${AGENT_HOST_DOCTOR_MANAGED_SETTINGS:-/etc/claude-code/managed-settings.json}"
+etc="${AGENT_HOST_DOCTOR_ETC:-/etc}"
+managed_settings="$etc/claude-code/managed-settings.json"
+# In a project, Python would import the project's files, such as types.py, and the agent CLIs
+# would read its settings.
+cd /
 
 checks=()
 report=""
@@ -92,6 +96,17 @@ check_mounts() {
   fi
 }
 
+# A full tmpfs takes half of the RAM, and agents fill /tmp.
+check_tmp() {
+  local type
+  type="$(findmnt -n -o FSTYPE -T /tmp 2>/dev/null || true)"
+  case "$type" in
+    "") add_check tmp_storage warn "the filesystem of /tmp is unreadable" "" ;;
+    tmpfs) add_check tmp_storage fail "/tmp is in RAM, move it to disk (on Ubuntu, mask tmp.mount and reboot)" "$type" ;;
+    *) add_check tmp_storage pass "/tmp is on disk" "$type" ;;
+  esac
+}
+
 # df shows the virtual size of a VDO volume, and writes fail once its physical pool is full.
 check_vdo() {
   [[ -d "$sys/module/dm_vdo" ]] || { add_check vdo_pool skip "host has no VDO volume" ""; return; }
@@ -137,19 +152,66 @@ check_oomd() {
   fi
 }
 
-check_oom_kills() {
-  local kernel oomd
+check_kernel_log() {
+  local log kernel oomd stalls
   if [[ -z "$(journalctl -q -o cat -n 1 _TRANSPORT=kernel 2>/dev/null || true)" ]]; then
     add_check oom_kills warn "the system journal is unreadable" ""
+    add_check hung_tasks skip "the system journal is unreadable" ""
     return
   fi
-  kernel="$(journalctl -q -o cat --since -7d _TRANSPORT=kernel 2>/dev/null | grep -ci 'out of memory: killed' || true)"
+  log="$(journalctl -q -o cat --since -7d _TRANSPORT=kernel 2>/dev/null | grep -iE 'out of memory: killed|^info: task .* blocked ' || true)"
+  kernel="$(grep -ci 'out of memory: killed' <<<"$log" || true)"
   # One line per kill: "Killed X due to memory ..." up to systemd 259, "Marked X for killing due to memory ..." since 260.
   oomd="$(journalctl -q -o cat --since -7d -u systemd-oomd 2>/dev/null | grep -cE '^(Killed .+|Marked .+ for killing) due to memory ' || true)"
   if ((kernel + oomd > 0)); then
     add_check oom_kills warn "processes were killed for memory in the last 7 days" "kernel=$kernel,oomd=$oomd"
   else
     add_check oom_kills pass "no memory kills in the last 7 days" "0"
+  fi
+
+  # The kernel reports a task only after two minutes in state D, so normal I/O waits do not count.
+  stalls="$(sed -nE 's/^INFO: task (.+):[0-9]+ blocked( in I\/O wait)? for more than ([0-9]+) seconds.*/\3 \1/p' <<<"$log" | sort -rn)"
+  if [[ -n "$stalls" ]]; then
+    add_check hung_tasks warn "tasks hung in the kernel in the last 7 days, check the kernel journal and the disks" \
+      "$(awk 'NR == 1 {seconds = $1; sub(/^[0-9]+ /, ""); task = $0} END {print "reports=" NR ",longest=" task ":" seconds "s"}' <<<"$stalls")"
+  else
+    add_check hung_tasks pass "no task hung in the kernel in the last 7 days" "0"
+  fi
+}
+
+check_clock() {
+  local synced
+  synced="$(timedatectl show -p NTPSynchronized --value 2>/dev/null || true)"
+  # timedatectl asks the kernel, which chrony tells only when its config has rtcsync.
+  if [[ "$synced" == no && "$(chronyc -n tracking 2>/dev/null || true)" =~ Leap\ status\ *:\ Normal ]]; then
+    synced=yes
+  fi
+  case "$synced" in
+    yes) add_check clock_sync pass "the clock is synchronized" "" ;;
+    no) add_check clock_sync warn "the clock is not synchronized, check the NTP service and outbound UDP 123" "" ;;
+    *) add_check clock_sync warn "the clock synchronization is unreadable" "" ;;
+  esac
+}
+
+# VNC displays listen on 5900 and up, noVNC on 6080. CouchDB has 5984.
+check_vnc() {
+  local listeners exposed
+  if ! listeners="$(ss -ltnH 2>/dev/null)"; then
+    add_check vnc_exposure warn "listening ports are unreadable" ""
+    return
+  fi
+  exposed="$(awk '
+    { port = host = $4; sub(/.*:/, "", port); sub(/:[^:]*$/, "", host); gsub(/[][]/, "", host) }
+    port !~ /^(59[0-9][0-9]|6080)$/ || port == 5984 { next }
+    host ~ /%(lo|tailscale0)$/ || host ~ /^(::ffff:)?127\./ || host == "::1" { next }
+    # The address ranges of Tailscale.
+    host ~ /^(::ffff:)?100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\./ || host ~ /^fd7a:115c:a1e0:/ { next }
+    { print port }
+  ' <<<"$listeners" | sort -nu | join_lines)"
+  if [[ -n "$exposed" ]]; then
+    add_check vnc_exposure warn "VNC listens outside loopback and the tailnet, so only a firewall protects it" "$exposed"
+  else
+    add_check vnc_exposure pass "no VNC server listens outside loopback and the tailnet" ""
   fi
 }
 
@@ -163,6 +225,25 @@ check_pstore() {
     add_check kernel_crashes fail "the kernel crashed and saved a record" "$(wc -l <<<"$records" | tr -d ' ') files in $pstore"
   else
     add_check kernel_crashes pass "no saved kernel crash" "0"
+  fi
+}
+
+# A killed fetch leaves its partial pack behind, and nothing deletes it for weeks.
+check_git_tmp_packs() {
+  local repos="$HOME/Developer" count size
+  [[ -d "$repos" ]] || { add_check git_tmp_packs skip "host has no $repos" ""; return; }
+  # A running fetch keeps writing to its pack, so one without a write for a day has no owner.
+  read -r count size < <(
+    { find "$repos/" -maxdepth 4 \( -name node_modules -o -name '.?*' ! -name .git \) -prune -o -type d -name .git -prune -print 2>/dev/null || true; } |
+      while IFS= read -r git; do
+        find "$git/objects/pack" -name 'tmp_pack_*' -mmin +1440 -exec ls -ln {} + 2>/dev/null || true
+      done | awk '{size += $5} END {printf "%d %d\n", NR, size / 1048576}'
+  )
+  # Less than a gigabyte is not worth a cleanup.
+  if ((size >= 1024)); then
+    add_check git_tmp_packs warn "killed Git fetches left packs, delete the old .git/objects/pack/tmp_pack_* in $repos" "files=$count,MiB=$size"
+  else
+    add_check git_tmp_packs pass "killed Git fetches left no large packs" "files=$count,MiB=$size"
   fi
 }
 
@@ -304,6 +385,57 @@ check_global_instructions() {
     add_check global_instructions pass "global agent instructions symlink to dotfiles" "codex,claude,gemini"
   else
     add_check global_instructions fail "global agent instructions are missing or not linked to dotfiles" "${missing% }"
+  fi
+}
+
+# Prints a Python with tomllib, which needs 3.11. macOS ships 3.9.
+tomllib_python() {
+  local candidate
+  for candidate in python3 /opt/homebrew/bin/python3 /usr/local/bin/python3 \
+    "$(uv python find '>=3.11' 2>/dev/null || true)"; do
+    if [[ -n "$candidate" ]] && "$candidate" -c 'import tomllib' >/dev/null 2>&1; then
+      echo "$candidate"
+      return
+    fi
+  done
+  return 1
+}
+
+# Fleet installs the same facts about the host for both clients. Codex cannot include a file, so
+# it has a copy, and the user's Codex config wins over that.
+check_host_facts() {
+  local claude="$etc/claude-code/CLAUDE.md" codex="$etc/codex/config.toml" python state
+  if [[ ! -s "$claude" ]] && ! grep -qs '^developer_instructions' "$codex"; then
+    add_check host_facts skip "host has no managed host facts" ""
+    return
+  elif ! python="$(tomllib_python)"; then
+    add_check host_facts warn "host facts are unchecked without Python 3.11+" ""
+    return
+  fi
+  state="$("$python" - "$claude" "$codex" "${CODEX_HOME:-$HOME/.codex}/config.toml" <<'PY'
+import sys
+import tomllib
+from pathlib import Path
+
+claude, *configs = map(Path, sys.argv[1:])
+facts = claude.read_text("utf-8") if claude.exists() else ""
+codex, state = "", "Codex has none"
+for path in configs:
+    try:
+        config = tomllib.loads(path.read_text("utf-8"))
+    except FileNotFoundError:
+        continue
+    except (OSError, ValueError):
+        sys.exit(print(f"unreadable: {path}"))  # The parser message can quote file content.
+    if "developer_instructions" in config:
+        codex, state = config["developer_instructions"], f"Codex reads {path}"
+print("ok" if facts == codex else state if facts else "Claude Code has none")
+PY
+  )"
+  if [[ "$state" == ok ]]; then
+    add_check host_facts pass "Claude Code and Codex get the same host facts" ""
+  else
+    add_check host_facts fail "Claude Code and Codex get different host facts" "$state"
   fi
 }
 
@@ -546,12 +678,13 @@ check_agent_github() {
 # Prints "direct", "ok" or the problem. A cliproxy profile has no native login, so
 # `codex login status` fails there and the proxy key is what matters.
 codex_proxy_state() {
-  local candidate
-  # tomllib needs Python 3.11+. macOS ships Python 3.9.
-  for candidate in python3 /opt/homebrew/bin/python3 /usr/local/bin/python3 \
-    "$(uv python find '>=3.11' 2>/dev/null || true)"; do
-    if [[ -n "$candidate" ]] && "$candidate" -c 'import tomllib' >/dev/null 2>&1; then
-      "$candidate" - <<'PY'
+  local python
+  if ! python="$(tomllib_python)"; then
+    echo "WARN: no Python 3.11+ found; assuming Codex does not use cliproxy" >&2
+    echo direct
+    return
+  fi
+  "$python" - <<'PY'
 import os
 import stat
 import tomllib
@@ -588,11 +721,6 @@ def state() -> str:
 
 print(state())
 PY
-      return
-    fi
-  done
-  echo "WARN: no Python 3.11+ found; assuming Codex does not use cliproxy" >&2
-  echo direct
 }
 
 check_codex_auth() {
@@ -621,15 +749,19 @@ check_root_disk
 check_t3_storage
 if $linux; then
   check_mounts
+  check_tmp
   check_vdo
   check_watchdog
   check_oomd
-  check_oom_kills
+  check_kernel_log
+  check_clock
+  check_vnc
   check_pstore
   check_platform_tools
   check_user_services
   check_process_env
 fi
+check_git_tmp_packs
 check_cli_tools
 check_node_installs
 check_versions
@@ -638,6 +770,7 @@ check_claude_settings
 check_git_hook
 check_skills
 check_global_instructions
+check_host_facts
 check_repo_instructions
 check_t3_runtime_mode
 check_shell_env
@@ -646,11 +779,35 @@ check_agent_github
 check_codex_auth
 check_claude_auth
 
+# Hides what is private in a value: keys, home folders, project names and addresses.
+# shellcheck disable=SC2016  # A jq program.
+redact='
+  def literal: gsub("(?<c>[^\\w/-])"; "\\\(.c)");
+  def redact:
+    # A key with one end cut off looks like any text, so everything on that side goes.
+    gsub("-----BEGIN (?<kind>[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----[\\s\\S]*?(?:-----END \\k<kind>-----|(?=-----BEGIN )|\\z)"; "[redacted]")
+    | gsub("\\A[\\s\\S]*-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"; "[redacted]")
+    | gsub("(?<![\\w.~-])(?:" + ($home | literal) + "|/(?:home|Users)/[^/\\s\u0027\",;:]+)(?![\\w.-])"; "~")
+    | gsub("(?<root>~/(?:Developer|orca/workspaces|\\.t3/(?:worktrees|projects|scratch)))/[^\\s\u0027\",;:)]+"; "\(.root)/[redacted]")
+    # Claude Code and systemd name folders and mounts after a path: -home-ann-Developer-shop, home-ann-data.mount
+    | gsub("(?<![\\w-])-(?<dir>home|Users)-[\\w-]+"; "-\(.dir)-[redacted]")
+    | gsub("(?<![\\w-])home-" + ($user | literal) + "(?=[-.])"; "home-USER")
+    # IPv6, also with an IPv4 end. Times, ::1 and PCI addresses stay.
+    | gsub("(?<!\\w)(?:(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,7}:(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6})?|::[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){1,6})(?:(?:\\.\\d{1,3}){3})?(?!\\w|:[\\w:])"; "IP")
+    | gsub("(?<![\\w.])(?:\\d{1,3}\\.){3}\\d{1,3}(?!\\.?\\w)"; "IP")
+    | gsub("(?<!\\w)(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}(?![:-]?\\w)"; "MAC")
+    # Names that systemd makes from the MAC.
+    | gsub("\\b(?<kind>en|wl|ww)x[0-9a-f]{12}\\b"; "\(.kind)xMAC");
+'
+
 report="$(printf '%s\n' "${checks[@]}" | jq -s \
+  --arg home "$HOME" \
+  --arg user "$(id -un)" \
   --arg host "$(hostname)" \
-  --arg generated_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+  --arg generated_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$redact"'
   def count($status): map(select(.status == $status)) | length;
-  {ok:(count("fail") == 0),host:$host,generated_at:$generated_at,failures:count("fail"),warnings:count("warn"),checks:.}')"
+  {ok:(count("fail") == 0),host:$host,generated_at:$generated_at,failures:count("fail"),warnings:count("warn"),
+    checks:map(.summary |= redact | .actual |= redact)}')"
 
 if [[ "$format" == json ]]; then
   printf '%s\n' "$report"
