@@ -3,8 +3,8 @@
 ## Style and scope
 - Never add AI or Claude attribution to commits or PRs, even if earlier ones have it.
 - Use plain `-` instead of em-dashes (U+2014).
-- Use one concise heading or label. Omit subtitles, helper text, or descriptive copy unless asked or needed to prevent misunderstanding or error.
-- Stop and ask before anything destructive or outside the repo (deleting data, force-pushing, live changes) or beyond small adjacent fixes.
+- In UI, use one concise heading or label. Omit subtitles, helper text, or descriptive copy unless asked or needed to prevent misunderstanding or error.
+- Stop and ask before anything destructive or outside the repo (deleting data, force-pushing, live changes; `~/.claude/memory-inbox.md` appends and `report_feedback` are exempt) or beyond small adjacent fixes.
 - Skip backwards compatibility for uncommitted, unmerged, or unused code. Ask Christian about unreleased `main` changes; keep it only for named active released consumers (ask if unsure).
 
 ## Machines and hard limits
