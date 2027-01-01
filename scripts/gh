@@ -189,16 +189,18 @@ refuse_unreviewed_merge() {
 
   # Only the owner's repositories have this rule. In a revert, git writes "This reverts commit"
   # into every commit, and it must not wait during an outage. Reverting a revert is no way back.
+  # Only records by the owner count. gh has no authorAssociation for the pull request itself.
   # Of several records for the head commit, the newest decides. An unfilled placeholder is none.
   # shellcheck disable=SC2016  # jq expands these.
   found="$("$gh_bin" pr view ${target:+"$target"} ${repo:+"--repo=$repo"} \
-    --json additions,deletions,url,state,headRefOid,body,comments,commits --jq '
+    --json additions,deletions,url,state,headRefOid,author,body,comments,commits --jq '
       select(.state == "OPEN" and .additions + .deletions >= 500)
       | select(.url | startswith("https://github.com/chhoumann/"))
       | select(all(.commits[]; (.messageBody | test("(^|\n)This reverts commit [0-9a-f]{40}"))
           and (.messageHeadline | test("^Reapply |^Revert \"(Revert|Reapply) ") | not)) | not)
       | .headRefOid as $head
-      | [.body, .comments[].body
+      | [(select(.author.login == "chhoumann") | .body),
+          (.comments[] | select(.authorAssociation == "OWNER") | .body)
           | scan("(?:^|\n)Independent review: ([^\n]+?) at ([0-9a-f]{7,40})([^\n]*)")
           | {verdict: .[0], commit: .[1], reviewer: .[2]}
           | select(.reviewer | startswith(", <") | not)] as $records
