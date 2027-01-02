@@ -45,13 +45,13 @@ cd() {
 claude_grep=
 case "$OSTYPE" in darwin*) ;; *) claude_grep="$(typeset -f grep)" ;; esac
 [ -z "$claude_grep" ] || eval 'function grep {
-  local arg folders=
-  for arg do
-    case "$arg" in
-      -[rR]* | -[!-]*[rR]* | --*recursive | *recurse) folders=1 ;;
+  local _grep_arg _grep_folders=
+  for _grep_arg do
+    case "$_grep_arg" in
+      -[rR]* | -[!-]*[rR]* | --*recursive | *recurse) _grep_folders=1 ;;
     esac
   done
-  if [ -z "$folders" ]; then
+  if [ -z "$_grep_folders" ]; then
     command grep "$@"
     return
   fi
