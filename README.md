@@ -138,13 +138,14 @@ bash ~/Developer/dotfiles/macos/enable-touchid-sudo.sh
 ~/Developer/dotfiles/scripts/setup-atuin-mcp.sh
 ```
 
-### Agent history retention
+### Agent history retention and analytics
 
 Claude Code and Gemini CLI delete sessions after 30 days by default. On every platform, `./install` runs `scripts/bootstrap/sync-agent-history.sh`, which changes only these keys in the live files:
 
 - Claude Code: `cleanupPeriodDays` in `~/.claude/settings.json`, raised to the 365 in `claude/settings.json`. A longer local value stays. Claude Code rejects `0`.
 - Gemini CLI: `general.sessionRetention` in `~/.gemini/settings.json`, with the same number of days.
 - Codex: `persistence = "save-all"` under `[history]` in `~/.codex/config.toml`, without `max_bytes`. These only control `~/.codex/history.jsonl`. Codex 0.180.0 never deletes session transcripts by age.
+- Codex: `enabled = false` under `[analytics]` in the same file. If Codex has no config file yet, run `./install` again after its first start.
 
 ### npm login
 

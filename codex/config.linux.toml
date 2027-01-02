@@ -1,7 +1,8 @@
 # Codex baseline for Linux agent boxes. bootstrap-linux.sh copies this to
 # ~/.codex/config.toml and keeps the managed policy keys current. On macOS,
-# ./install takes only history.persistence from here. Codex owns the rest of
-# the live file, so it must not be symlinked into the repo.
+# ./install takes only history.persistence and analytics.enabled from here.
+# Codex owns the rest of the live file, so it must not be symlinked into the
+# repo.
 #
 # Deliberately excluded from the Mac config: `notify` (macOS app), the
 # node_repl MCP server (Mac-only path),
@@ -24,6 +25,9 @@ service_tier = "default"
 # Session transcripts under ~/.codex/sessions have no age or size limit.
 [history]
 persistence = "save-all"
+
+[analytics]
+enabled = false
 
 [features]
 goals = true

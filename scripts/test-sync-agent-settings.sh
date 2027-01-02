@@ -48,6 +48,7 @@ new_home fresh
 check "fresh home syncs" run
 check "fresh home keeps Claude transcripts for a year" claude '.cleanupPeriodDays == 365'
 check "fresh home keeps all Codex history" keeps_history
+check "fresh home turns off Codex analytics" codex 'c["analytics"] == {"enabled": False}'
 check "fresh home disables attribution" no_attribution
 check "fresh home gets the session-env guard" hooks_are '{}'
 

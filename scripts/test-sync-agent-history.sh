@@ -66,7 +66,7 @@ chmod 600 "${files[@]}"
 check "existing home syncs" run
 check "only the Claude retention changes" claude '. == {cleanupPeriodDays: 365, hooks: {Stop: []}}'
 check "only the Gemini retention changes" gemini '. == {security: {auth: "x"}, general: {vimMode: true, sessionRetention: {enabled: true, maxAge: "365d", warningAcknowledged: true}}}'
-check "only the Codex history is added" codex 'c == {"model": "local-model", "features": {"goals": False}, "history": {"persistence": "save-all"}}'
+check "only the Codex history and analytics are added" codex 'c == {"model": "local-model", "features": {"goals": False}, "history": {"persistence": "save-all"}, "analytics": {"enabled": False}}'
 check "private files stay private" private "${files[@]}"
 touch -t 202001010000 "${files[@]}" "$home/old"
 check "second sync succeeds" run
@@ -138,6 +138,20 @@ check "Codex history cap is removed" keeps_codex_history
 check "other tables survive" codex 'c["mcp_servers"]["other"] == {"command": "other", "max_bytes": 5}'
 check "comments survive" grep -qx '# keep this comment' "$home/.codex/config.toml"
 
+new_home analytics
+cat >"$home/.codex/config.toml" <<'TOML'
+# keep this comment
+[analytics]
+enabled = true
+other = "kept"
+
+[plugins."local"]
+enabled = true
+TOML
+check "home with Codex analytics syncs" run
+check "only Codex analytics are turned off" codex 'c["analytics"] == {"enabled": False, "other": "kept"} and c["plugins"] == {"local": {"enabled": True}}'
+check "comments survive next to analytics" grep -qx '# keep this comment' "$home/.codex/config.toml"
+
 new_home layouts
 unchanged() { cmp "$home/before.toml" "$home/.codex/config.toml"; }
 layout() { # label, then the Codex config on stdin
@@ -145,8 +159,9 @@ layout() { # label, then the Codex config on stdin
   cp "$home/.codex/config.toml" "$home/before.toml"
   label="$1"
 }
+analytics_off=$'\n[analytics]\nenabled = false'
 while IFS= read -r config; do
-  layout "$config" <<<"${config//|/$'\n'}"
+  layout "$config" <<<"${config//|/$'\n'}$analytics_off"
   check "accepted as is: $label" run
   check "not touched: $label" unchanged
 done <<'TOML'
@@ -156,7 +171,7 @@ history.persistence = "save-all"
 [history]|"persistence" = 'save-all'
 TOML
 while IFS= read -r config; do
-  layout "$config" <<<"${config//|/$'\n'}"
+  layout "$config" <<<"${config//|/$'\n'}$analytics_off"
   check "refused: $label" refuses
   check "not touched: $label" unchanged
   check "refusal names the file: $label" grep -q 'config.toml: .*not touching it' "$home/out"
@@ -169,6 +184,13 @@ history = 5
 [history|token = "secret-value"
 TOML
 check "refusal does not quote the config" not grep -q secret-value "$home/out"
+layout "inline analytics" <<'TOML'
+analytics = { enabled = true }
+history = { persistence = "save-all" }
+TOML
+check "refused: $label" refuses
+check "not touched: $label" unchanged
+check "refusal names the setting: $label" grep -q '^agent analytics: .*not touching it' "$home/out"
 layout "header in a string" <<'TOML'
 notes = """
 [history]
@@ -179,7 +201,7 @@ persistence = "none"
 persistence = "none"
 TOML
 check "$label syncs" run
-check "$label survives" codex 'c == {"notes": "[history]\npersistence = \"none\"\n", "history": {"persistence": "save-all"}}'
+check "$label survives" codex 'c == {"notes": "[history]\npersistence = \"none\"\n", "history": {"persistence": "save-all"}, "analytics": {"enabled": False}}'
 
 # Every candidate interpreter loads this module instead of the real tomllib.
 new_home old-python
