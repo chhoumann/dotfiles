@@ -244,7 +244,7 @@
         stdout: true
         stderr: true
       - command: ./scripts/bootstrap/sync-agent-history.sh
-        description: Keep agent history and turn off Codex analytics
+        description: Keep agent history and sync Codex analytics and skill settings
         stdout: true
         stderr: true
       - command: ./scripts/setup-atuin-mcp.sh
