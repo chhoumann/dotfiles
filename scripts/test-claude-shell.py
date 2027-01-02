@@ -19,6 +19,9 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 MACOS = sys.platform == "darwin"
 CLAUDE = shutil.which("claude") or sys.exit("claude is not on PATH")
+# Managed settings can name the installed claude-env.sh, which would replace the one under test.
+MANAGED = "/etc/claude-code"
+HIDE_MANAGED = ["bwrap", "--dev-bind", "/", "/", "--tmpfs", MANAGED] if os.path.exists(MANAGED) else []
 
 
 def run_session(shell, calls, repo=REPO):
@@ -81,7 +84,7 @@ def run_session(shell, calls, repo=REPO):
     # Start Claude Code from the shell, as a terminal does, so that it gets the shell's variables.
     load = ". ~/.bashrc; " if shell == "bash" else ""
     session = subprocess.run(
-        [shutil.which(shell), "-c", f'{load}exec "$0" -p go --dangerously-skip-permissions', CLAUDE],
+        [*HIDE_MANAGED, shutil.which(shell), "-c", f'{load}exec "$0" -p go --dangerously-skip-permissions', CLAUDE],
         cwd=work,
         env={"HOME": str(home), "SHELL": shutil.which(shell), "PATH": os.environ["PATH"], "TERM": "dumb",
              "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{server.server_port}", "ANTHROPIC_API_KEY": "none",
@@ -95,6 +98,11 @@ def run_session(shell, calls, repo=REPO):
     shutil.rmtree(root)
     return [(failed, text.replace(str(work), "WORK")) for failed, text in results.values()]
 
+
+# zsh cannot export a function, so pass its text.
+EXPORTED = """f() { cd apps; grep -c needle "../$1"; }
+if [ -n "${BASH-}" ]; then export -f f; echo kept | xargs -I{} bash -c 'f {}'
+else echo kept | xargs -I{} zsh -c "$(typeset -f f); f {}"; fi"""
 
 # (name, command, whether the call fails, text it must print, text it must not print)
 CASES = [
@@ -115,6 +123,7 @@ CASES = [
     ("set -e in the background stops at a failure", "until [ -e end ]; do sleep 0.1; done; ls", False, "end", "reached"),
     ("a command cannot write to the dotfiles", 'echo "[${CLAUDE_ENV_FILE-unset}]"', False, "[unset]", None),
     ("grep takes a complex pattern", "echo needle | grep -oE '.{0,160}needle.{0,160}'", False, "needle", "limits"),
+    ("an exported function works in a child shell", EXPORTED, False, "1", "not found"),
     ("grep -rn skips ignored files", "grep -rn needle .", False, "kept:1:needle", "ignored.log"),
     ("grep -d recurse skips ignored files", "grep -d recurse needle .; grep --directories=recurse needle .", False, "kept:needle", "ignored.log"),
     ("grep -r without a match prints nothing", "grep -rn absent . 2>&1 | wc -l", False, "0", None),
@@ -131,7 +140,8 @@ for name in ("zshenv", "zprofile", "zshrc", "bashrc"):
     shutil.copy(REPO / name, broken / name)
 with (broken / "shell/claude-shell.sh").open("a") as file:
     file.write("<<<<<<< HEAD\n")
-BROKEN = ("a syntax error does not stop commands", "echo ran", False, "ran", None)
+# The line before "ran" is the syntax error, so this also proves that the sessions load repo's file.
+BROKEN = ("a syntax error does not stop commands", "echo ran", False, "\nran", None)
 
 failures = 0
 with ThreadPoolExecutor() as pool:

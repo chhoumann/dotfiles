@@ -39,18 +39,21 @@ cd() {
 }
 
 # Claude Code's grep function runs ugrep, which rejects patterns such as `.{0,160}x.{0,160}`.
-# Use it only to search folders, where the real grep would also read node_modules and .git.
-# Not on macOS, whose own grep has no -P.
-claude_grep() {
-  local arg
-  for arg do
-    case "$arg" in
-      -[rR]* | -[!-]*[rR]* | --*recursive | *recurse)
-        \grep "$@"
-        return
-        ;;
+# Make it run the real grep first, except to search folders, where that would also read
+# node_modules and .git. A function or alias with a new name would break exported functions,
+# because a child shell would not have that name. Not on macOS, whose own grep has no -P.
+claude_grep=
+case "$OSTYPE" in darwin*) ;; *) claude_grep="$(typeset -f grep)" ;; esac
+[ -z "$claude_grep" ] || eval 'function grep {
+  local _grep_arg _grep_folders=
+  for _grep_arg do
+    case "$_grep_arg" in
+      -[rR]* | -[!-]*[rR]* | --*recursive | *recurse) _grep_folders=1 ;;
     esac
   done
-  command grep "$@"
-}
-case "$OSTYPE" in darwin*) ;; *) alias grep=claude_grep ;; esac
+  if [ -z "$_grep_folders" ]; then
+    command grep "$@"
+    return
+  fi
+'"${claude_grep#*'{'}"
+unset claude_grep
