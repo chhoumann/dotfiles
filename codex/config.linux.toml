@@ -1,8 +1,8 @@
 # Codex baseline for Linux agent boxes. bootstrap-linux.sh copies this to
 # ~/.codex/config.toml and keeps the managed policy keys current. On macOS,
-# ./install takes only history.persistence and analytics.enabled from here.
-# Codex owns the rest of the live file, so it must not be symlinked into the
-# repo.
+# ./install takes only history.persistence, analytics.enabled and
+# features.omit_skill_descriptions from here. Codex owns the rest of the live
+# file, so it must not be symlinked into the repo.
 #
 # Deliberately excluded from the Mac config: `notify` (macOS app), the
 # node_repl MCP server (Mac-only path),
@@ -39,6 +39,8 @@ shell_snapshot = true
 memories = true
 chronicle = false
 js_repl = false
+# Codex 0.176.0 and later list skills by name only unless this is false.
+omit_skill_descriptions = false
 
 [agents]
 max_threads = 32

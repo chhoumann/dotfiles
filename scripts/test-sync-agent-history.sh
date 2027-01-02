@@ -66,7 +66,7 @@ chmod 600 "${files[@]}"
 check "existing home syncs" run
 check "only the Claude retention changes" claude '. == {cleanupPeriodDays: 365, hooks: {Stop: []}}'
 check "only the Gemini retention changes" gemini '. == {security: {auth: "x"}, general: {vimMode: true, sessionRetention: {enabled: true, maxAge: "365d", warningAcknowledged: true}}}'
-check "only the Codex history and analytics are added" codex 'c == {"model": "local-model", "features": {"goals": False}, "history": {"persistence": "save-all"}, "analytics": {"enabled": False}}'
+check "only the managed Codex keys are added" codex 'c == {"model": "local-model", "features": {"goals": False, "omit_skill_descriptions": False}, "history": {"persistence": "save-all"}, "analytics": {"enabled": False}}'
 check "private files stay private" private "${files[@]}"
 touch -t 202001010000 "${files[@]}" "$home/old"
 check "second sync succeeds" run
@@ -152,6 +152,51 @@ check "home with Codex analytics syncs" run
 check "only Codex analytics are turned off" codex 'c["analytics"] == {"enabled": False, "other": "kept"} and c["plugins"] == {"local": {"enabled": True}}'
 check "comments survive next to analytics" grep -qx '# keep this comment' "$home/.codex/config.toml"
 
+new_home features
+cat >"$home/.codex/config.toml" <<'TOML'
+# keep this comment
+[features]
+goals = true
+# keep this feature comment
+omit_skill_descriptions = true
+memories = false # keep this trailing comment
+
+[features.local]
+omit_skill_descriptions = true
+
+[history]
+persistence = "save-all"
+
+[analytics]
+enabled = false
+TOML
+cat >"$home/expected.toml" <<'TOML'
+# keep this comment
+[features]
+omit_skill_descriptions = false
+goals = true
+# keep this feature comment
+memories = false # keep this trailing comment
+
+[features.local]
+omit_skill_descriptions = true
+
+[history]
+persistence = "save-all"
+
+[analytics]
+enabled = false
+TOML
+check "home without Codex skill descriptions syncs" run
+check "only the Codex skill descriptions change" cmp "$home/expected.toml" "$home/.codex/config.toml"
+check "second sync with Codex features succeeds" run
+check "second sync keeps Codex features" cmp "$home/expected.toml" "$home/.codex/config.toml"
+
+new_home no-features
+echo 'model = "m"' >"$home/.codex/config.toml"
+check "home without Codex features syncs" run
+check "missing Codex features are added" codex 'c["model"] == "m" and c["features"] == {"omit_skill_descriptions": False}'
+
 new_home layouts
 unchanged() { cmp "$home/before.toml" "$home/.codex/config.toml"; }
 layout() { # label, then the Codex config on stdin
@@ -160,8 +205,9 @@ layout() { # label, then the Codex config on stdin
   label="$1"
 }
 analytics_off=$'\n[analytics]\nenabled = false'
+descriptions_on=$'\n[features]\nomit_skill_descriptions = false'
 while IFS= read -r config; do
-  layout "$config" <<<"${config//|/$'\n'}$analytics_off"
+  layout "$config" <<<"${config//|/$'\n'}$analytics_off$descriptions_on"
   check "accepted as is: $label" run
   check "not touched: $label" unchanged
 done <<'TOML'
@@ -171,7 +217,7 @@ history.persistence = "save-all"
 [history]|"persistence" = 'save-all'
 TOML
 while IFS= read -r config; do
-  layout "$config" <<<"${config//|/$'\n'}$analytics_off"
+  layout "$config" <<<"${config//|/$'\n'}$analytics_off$descriptions_on"
   check "refused: $label" refuses
   check "not touched: $label" unchanged
   check "refusal names the file: $label" grep -q 'config.toml: .*not touching it' "$home/out"
@@ -187,10 +233,22 @@ check "refusal does not quote the config" not grep -q secret-value "$home/out"
 layout "inline analytics" <<'TOML'
 analytics = { enabled = true }
 history = { persistence = "save-all" }
+features = { omit_skill_descriptions = false }
 TOML
 check "refused: $label" refuses
 check "not touched: $label" unchanged
 check "refusal names the setting: $label" grep -q '^agent analytics: .*not touching it' "$home/out"
+while IFS= read -r config; do
+  layout "$config" <<<"$config"$'\n[history]\npersistence = "save-all"'"$analytics_off"
+  check "refused: $label" refuses
+  check "not touched: $label" unchanged
+  check "refusal names the setting: $label" grep -q '^agent skill descriptions: .*not touching it' "$home/out"
+  check "refusal does not quote the config: $label" not grep -q secret-value "$home/out"
+done <<'TOML'
+features = { goals = true, note = "secret-value" }
+features = { omit_skill_descriptions = true, note = "secret-value" }
+features = "secret-value"
+TOML
 layout "header in a string" <<'TOML'
 notes = """
 [history]
@@ -201,7 +259,7 @@ persistence = "none"
 persistence = "none"
 TOML
 check "$label syncs" run
-check "$label survives" codex 'c == {"notes": "[history]\npersistence = \"none\"\n", "history": {"persistence": "save-all"}, "analytics": {"enabled": False}}'
+check "$label survives" codex 'c == {"notes": "[history]\npersistence = \"none\"\n", "history": {"persistence": "save-all"}, "analytics": {"enabled": False}, "features": {"omit_skill_descriptions": False}}'
 
 # Every candidate interpreter loads this module instead of the real tomllib.
 new_home old-python

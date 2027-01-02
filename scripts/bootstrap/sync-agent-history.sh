@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Keep Claude Code, Codex and Gemini CLI history, and turn off Codex usage
-# analytics, on every platform. The live files also hold machine-local settings,
-# so change only these keys.
+# Keep Claude Code, Codex and Gemini CLI history, turn off Codex usage
+# analytics, and show Codex the skill descriptions, on every platform. The live
+# files also hold machine-local settings, so change only these keys.
 set -euo pipefail
 
 DOTFILES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -147,9 +147,10 @@ if os.path.lexists(codex):
         targets += [
             ("history", codex, tomllib.loads, *codex_table("history", "persistence", drop=["max_bytes"])),
             ("analytics", codex, tomllib.loads, *codex_table("analytics", "enabled")),
+            ("skill descriptions", codex, tomllib.loads, *codex_table("features", "omit_skill_descriptions")),
         ]
     else:
-        print(f"WARN: agent history and analytics: no Python 3.11+ found; skipped {codex}", file=sys.stderr)
+        print(f"WARN: agent history, analytics and skill descriptions: no Python 3.11+ found; skipped {codex}", file=sys.stderr)
 
 failed = False
 for target in targets:
