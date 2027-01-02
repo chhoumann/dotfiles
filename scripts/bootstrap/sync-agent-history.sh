@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Keep Claude Code, Codex and Gemini CLI history on every platform. The live
-# files also hold machine-local settings, so change only the history keys.
+# Keep Claude Code, Codex and Gemini CLI history, and turn off Codex usage
+# analytics, on every platform. The live files also hold machine-local settings,
+# so change only these keys.
 set -euo pipefail
 
 DOTFILES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -54,24 +55,30 @@ def keep_gemini(settings):
     retention.update(enabled=True, maxAge=f"{days}d")
 
 
-def keep_codex(settings):
-    baseline = tomllib.loads((repo / "codex/config.linux.toml").read_text())
-    history = settings.setdefault("history", {})
-    history["persistence"] = baseline["history"]["persistence"]
-    history.pop("max_bytes", None)
+def codex_table(table, key, drop=()):
+    """Return keep and edits functions that copy one key from the Codex baseline."""
+    value = tomllib.loads((repo / "codex/config.linux.toml").read_text())[table][key]
 
+    def keep(settings):
+        current = settings.setdefault(table, {})
+        current[key] = value
+        for name in drop:
+            current.pop(name, None)
 
-def codex_edits(text, expected):
-    # One candidate per line that looks like the [history] header, because such
-    # a line can also be inside a multi-line string. Then a new table.
-    line = f"persistence = {json.dumps(expected['history']['persistence'])}\n"
-    blocks = re.split(r"(?m)^(?=[ \t]*\[)", text)
-    for index, block in enumerate(blocks):
-        if re.match(r"[ \t]*\[[ \t]*history[ \t]*\]", block):
-            header, _, rest = block.partition("\n")
-            rest = re.sub(r"(?m)^[ \t]*(persistence|max_bytes)[ \t]*=.*\n?", "", rest)
-            yield "".join([*blocks[:index], f"{header}\n{line}{rest}", *blocks[index + 1 :]])
-    yield f"{text.rstrip()}\n\n[history]\n{line}".lstrip()
+    def edits(text, expected):
+        # One candidate per line that looks like the table header, because such
+        # a line can also be inside a multi-line string. Then a new table.
+        line = f"{key} = {json.dumps(value)}\n"
+        old_lines = rf"(?m)^[ \t]*({'|'.join((key, *drop))})[ \t]*=.*\n?"
+        blocks = re.split(r"(?m)^(?=[ \t]*\[)", text)
+        for index, block in enumerate(blocks):
+            if re.match(rf"[ \t]*\[[ \t]*{table}[ \t]*\]", block):
+                header, _, rest = block.partition("\n")
+                rest = re.sub(old_lines, "", rest)
+                yield "".join([*blocks[:index], f"{header}\n{line}{rest}", *blocks[index + 1 :]])
+        yield f"{text.rstrip()}\n\n[{table}]\n{line}".lstrip()
+
+    return keep, edits
 
 
 def parses_to(parse, text, expected):
@@ -100,9 +107,9 @@ def replace(path, original, updated):
         raise
 
 
-def sync(path, parse, keep, edits):
+def sync(label, path, parse, keep, edits):
     if path.is_symlink() and not path.exists():
-        print(f"WARN: agent history: skipped {path}, a dangling symlink", file=sys.stderr)
+        print(f"WARN: agent {label}: skipped {path}, a dangling symlink", file=sys.stderr)
         return
     path = path.resolve()  # Replace a symlink's target, not the link.
     original = path.read_bytes() if path.exists() else None
@@ -118,28 +125,31 @@ def sync(path, parse, keep, edits):
     except (AttributeError, TypeError):
         raise ValueError("unexpected layout; not touching it") from None
     if expected != before:
-        # The Codex edit is textual, so prove that it changed only the history keys.
+        # The Codex edit is textual, so prove that it changed only the managed keys.
         for updated in edits(text, expected):
             if parses_to(parse, updated, expected):
                 replace(path, original, updated)
                 break
         else:
-            raise ValueError("cannot edit the history settings safely because of their layout; not touching it")
-    print(f"agent history: ok ({path})")
+            raise ValueError("cannot edit the settings safely because of their layout; not touching it")
+    print(f"agent {label}: ok ({path})")
 
 
 targets = [
-    (Path.home() / ".claude/settings.json", parse_json, keep_claude, json_edits),
-    (Path.home() / ".gemini/settings.json", parse_json, keep_gemini, json_edits),
+    ("history", Path.home() / ".claude/settings.json", parse_json, keep_claude, json_edits),
+    ("history", Path.home() / ".gemini/settings.json", parse_json, keep_gemini, json_edits),
 ]
-# Without a config file Codex saves everything, and sync-agent-settings.sh
-# installs the whole baseline only when there is no file yet.
+# Do not create a missing file: sync-agent-settings.sh installs the whole
+# baseline only when there is no file yet.
 codex = Path.home() / ".codex/config.toml"
 if os.path.lexists(codex):
     if tomllib:
-        targets.append((codex, tomllib.loads, keep_codex, codex_edits))
+        targets += [
+            ("history", codex, tomllib.loads, *codex_table("history", "persistence", drop=["max_bytes"])),
+            ("analytics", codex, tomllib.loads, *codex_table("analytics", "enabled")),
+        ]
     else:
-        print(f"WARN: agent history: no Python 3.11+ found; skipped {codex}", file=sys.stderr)
+        print(f"WARN: agent history and analytics: no Python 3.11+ found; skipped {codex}", file=sys.stderr)
 
 failed = False
 for target in targets:
@@ -148,6 +158,6 @@ for target in targets:
     except (OSError, ValueError) as error:
         failed = True
         reason = error.strerror if isinstance(error, OSError) else error
-        print(f"agent history: {target[0]}: {reason}", file=sys.stderr)
+        print(f"agent {target[0]}: {target[1]}: {reason}", file=sys.stderr)
 sys.exit(failed)
 PY
