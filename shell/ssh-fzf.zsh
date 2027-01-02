@@ -8,7 +8,7 @@
 
 # Collect ~/.ssh/config plus everything reachable through Include directives
 # (tilde, relative-to-~/.ssh, and glob paths all supported).
-_sf_config_files() {
+sf_config_files() {
   local -a queue=("$HOME/.ssh/config")
   local -A seen
   local f line p
@@ -34,7 +34,7 @@ _sf_config_files() {
 
 sf() {
   local -a files hosts
-  files=(${(f)"$(_sf_config_files)"})
+  files=(${(f)"$(sf_config_files)"})
   hosts=(${(f)"$(
     awk 'tolower($1) == "host" {
            for (i = 2; i <= NF; i++) if ($i !~ /[*?!]/) print $i

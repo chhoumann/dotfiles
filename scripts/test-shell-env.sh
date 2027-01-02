@@ -118,6 +118,43 @@ PY
 is "a person's terminal keeps the aliases" "eza --icons --git --group-directories-first|bat" \
   "$(in_terminal "${clean[@]}" "$zsh_bin" -ic 'print -r "RESULT:${aliases[ls]}|${aliases[cat]}"')"
 
+# Claude Code copies an agent's functions from a login shell, but not those whose names start with
+# one underscore, so a function that an agent can call must not need one of them.
+printf '#!/bin/sh\necho "safe-chain $*"\nexec "$@"\n' >"$home/.local/bin/safe-chain"
+for tool in bun npm pnpm uv; do printf '#!/bin/sh\necho "%s $*"\n' "$tool" >"$home/.local/bin/$tool"; done
+chmod +x "$home/.local/bin/"*
+snapshot="$root/snapshot.zsh"
+"${clean[@]}" CLAUDECODE=1 "$zsh_bin" -lic 'functions -m "[^_]*"; print -r "export PATH=${(q)PATH}"' </dev/null >"$snapshot" 2>/dev/null
+for command in "bun --version" "npm install" "pnpm --version" "uv --version"; do
+  wrapped="safe-chain $command"$'\n'"$command"$'\nexit 0'
+  is "a shell runs $command through Safe Chain" "$wrapped" \
+    "$("${clean[@]}" "$zsh_bin" -lic "$command; echo \"exit \$?\"" </dev/null 2>&1)"
+  is "a shell snapshot runs $command through Safe Chain" "$wrapped" \
+    "$("${clean[@]}" "$zsh_bin" -fc ". '$snapshot'; $command; echo \"exit \$?\"" </dev/null 2>&1)"
+done
+is "type shows that bun goes through Safe Chain" 1 \
+  "$("${clean[@]}" "$zsh_bin" -lic 'type -f bun' </dev/null 2>/dev/null | grep -c 'safe_chain_wrap bun "$@"')"
+
+# zsh prints the code it has parsed with one indent per level, so a function ends at its own indent.
+is "no function calls one that a snapshot leaves out" "" "$(
+  "$zsh_bin" -fc 'for file; do functions[code]="$(<$file)"; print -r -- "$functions[code]"; done' _ "$repo/zshrc" "$repo"/shell/*.zsh |
+    awk '
+      /^\t+[^ \t]+ \(\) \{$/ {
+        defined[$1]
+        if (caller == "") { caller = $1; end = $0; sub(/[^\t].*/, "}", end) }
+        next
+      }
+      $0 == end { caller = end = "" }
+      caller ~ /^[^_]/ {
+        count = split($0, words, /[^A-Za-z0-9_]+/)
+        for (i = 1; i <= count; i++) if (words[i] ~ /^_/) calls[caller " calls " words[i]] = words[i]
+      }
+      END {
+        for (call in calls) if (calls[call] in defined) print call
+        if (!("bun" in defined && "gfb" in defined && "ld" in defined && "sf" in defined)) print "cannot read the functions"
+      }' | sort
+)"
+
 # Zellij starts by itself in Ghostty (zshrc) and in SSH logins (agents-fsn1's ~/.zprofile.local),
 # but never in an Orca terminal, where Orca types into the shell that it started.
 cat >"$home/.zprofile.local" <<'LOCAL'

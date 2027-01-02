@@ -27,16 +27,16 @@ ld() {
 
   local sub="$1"; shift
   case "$sub" in
-    p)        _ld_pr "$@" ;;
-    pm)       _ld_pr_mine "$@" ;;
-    c)        _ld_commit "$@" ;;
-    cs)       _ld_commit_stacked "$@" ;;
-    b)        _ld_branch "$@" ;;
-    m)        _ld_main "$@" ;;
-    mw)       _ld_main_worktree "$@" ;;
-    f)        _ld_file "$@" ;;
+    p)        ld_pr "$@" ;;
+    pm)       ld_pr_mine "$@" ;;
+    c)        ld_commit "$@" ;;
+    cs)       ld_commit_stacked "$@" ;;
+    b)        ld_branch "$@" ;;
+    m)        ld_main "$@" ;;
+    mw)       ld_main_worktree "$@" ;;
+    f)        ld_file "$@" ;;
     w)        command lumen diff --watch "$@" ;;
-    h|help)   _ld_help ;;
+    h|help)   ld_help ;;
     *)        command lumen diff "$sub" "$@" ;;  # passthrough (sha, ref, range)
   esac
 }
@@ -44,27 +44,27 @@ ld() {
 # ───── GitHub helpers ─────
 
 # Print every open PR through a jq filter, streaming page by page.
-_ld_open_prs() {
+ld_open_prs() {
   gh api --paginate 'repos/{owner}/{repo}/pulls?state=open&per_page=100' --jq ".[] | $1"
 }
 
 # Your open PRs. Author filtering uses GitHub search, which returns at most 1000 results.
-_ld_my_prs() {
+ld_my_prs() {
   gh pr list --author '@me' --limit 1000 --json number,title,headRefName --jq ".[] | $1"
 }
 
 # Exact number of open PRs, optionally narrowed by a search qualifier.
-_ld_pr_count() {
+ld_pr_count() {
   gh api "search/issues?per_page=1&q=repo:{owner}/{repo}+is:pr+is:open${1:++$1}" --jq .total_count
 }
 
 # ───── subcommand implementations ─────
 
-_ld_pr() {
+ld_pr() {
   local pr="${1#\#}"
   if [[ -z "$pr" ]]; then
     # gh api prints HTTP error bodies to stdout; grep keeps them out of the picker.
-    pr=$(_ld_open_prs '"#\(.number)\t\(.title)\t\(.user.login)\t\(.head.ref)"' \
+    pr=$(ld_open_prs '"#\(.number)\t\(.title)\t\(.user.login)\t\(.head.ref)"' \
         | grep --line-buffered '^#' \
         | fzf --preview 'gh pr view {1} 2>/dev/null' --preview-window=right:60% \
         | awk '{print $1}' | tr -d '#')
@@ -72,17 +72,17 @@ _ld_pr() {
   [[ -n "$pr" ]] && command lumen diff --pr "$pr"
 }
 
-_ld_pr_mine() {
+ld_pr_mine() {
   local pr="${1#\#}"
   if [[ -z "$pr" ]]; then
-    pr=$(_ld_my_prs '"#\(.number)\t\(.title)\t\(.headRefName)"' \
+    pr=$(ld_my_prs '"#\(.number)\t\(.title)\t\(.headRefName)"' \
         | fzf --preview 'gh pr view {1} 2>/dev/null' --preview-window=right:60% \
         | awk '{print $1}' | tr -d '#')
   fi
   [[ -n "$pr" ]] && command lumen diff --pr "$pr"
 }
 
-_ld_commit() {
+ld_commit() {
   local sha="$1"
   if [[ -z "$sha" ]]; then
     sha=$(git log --all --color=always --pretty=format:'%C(auto)%h %s %C(dim)%an, %ar' \
@@ -94,7 +94,7 @@ _ld_commit() {
   [[ -n "$sha" ]] && command lumen diff "$sha"
 }
 
-_ld_commit_stacked() {
+ld_commit_stacked() {
   local sha="$1"
   if [[ -z "$sha" ]]; then
     sha=$(git log --color=always --pretty=format:'%C(auto)%h %s %C(dim)%an, %ar' \
@@ -104,7 +104,7 @@ _ld_commit_stacked() {
   [[ -n "$sha" ]] && command lumen diff --stacked "${sha}^..HEAD"
 }
 
-_ld_branch() {
+ld_branch() {
   local branch="$1"
   if [[ -z "$branch" ]]; then
     branch=$(git for-each-ref --sort=-committerdate \
@@ -114,7 +114,7 @@ _ld_branch() {
   [[ -n "$branch" ]] && command lumen diff "${branch}...HEAD"
 }
 
-_ld_main() {
+ld_main() {
   local base
   base=$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's@^origin/@@')
   if [[ -z "$base" ]]; then
@@ -127,7 +127,7 @@ _ld_main() {
   command lumen diff "${base}...HEAD" "$@"
 }
 
-_ld_main_worktree() {
+ld_main_worktree() {
   local base_ref merge_base
   base_ref=$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null)
 
@@ -147,7 +147,7 @@ _ld_main_worktree() {
   command lumen diff "${merge_base}..-" "$@"
 }
 
-_ld_file() {
+ld_file() {
   local file="$1"
   if [[ -z "$file" ]]; then
     file=$(git diff --name-only HEAD \
@@ -156,7 +156,7 @@ _ld_file() {
   [[ -n "$file" ]] && command lumen diff --focus "$file"
 }
 
-_ld_status() {
+ld_status() {
   git rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
 
   local branch base staged unstaged untracked ab="" pr_info=""
@@ -176,7 +176,7 @@ _ld_status() {
 
   if command -v gh >/dev/null && git remote get-url origin 2>/dev/null | grep -q github; then
     local open mine
-    open=$(_ld_pr_count 2>/dev/null) && mine=$(_ld_pr_count 'author:@me' 2>/dev/null) \
+    open=$(ld_pr_count 2>/dev/null) && mine=$(ld_pr_count 'author:@me' 2>/dev/null) \
       && pr_info="  PRs ${open} open / ${mine} yours"
   fi
 
@@ -184,8 +184,8 @@ _ld_status() {
   print -P "  ${staged} staged, ${unstaged} unstaged, ${untracked} untracked${pr_info}"
 }
 
-_ld_help() {
-  _ld_status
+ld_help() {
+  ld_status
   print ""
   print -P "%F{cyan}usage%f: ld [subcommand] [target]   (TAB after \`ld \` shows all)"
   print ""
@@ -207,14 +207,14 @@ _ld_help() {
 _ld_complete_pr() {
   local out
   local -a prs
-  out=$(_ld_open_prs '"\(.number):\(.user.login) - \(.title)"' 2>/dev/null) || return
+  out=$(ld_open_prs '"\(.number):\(.user.login) - \(.title)"' 2>/dev/null) || return
   prs=("${(@f)out}")
   _describe -t prs 'open PR' prs
 }
 
 _ld_complete_pr_mine() {
   local -a prs
-  prs=("${(@f)$(_ld_my_prs '"\(.number):\(.headRefName) - \(.title)"' 2>/dev/null)}")
+  prs=("${(@f)$(ld_my_prs '"\(.number):\(.headRefName) - \(.title)"' 2>/dev/null)}")
   _describe -t prs 'your PR' prs
 }
 

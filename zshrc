@@ -39,7 +39,7 @@ start_zellij() {
     [[ $- == *i* ]] || return 0
     [[ -t 0 && -t 1 ]] || return 0
     [[ "${TERM_PROGRAM-}" == "ghostty" ]] || return 0
-    _dotfiles_in_orca && return 0
+    dotfiles_in_orca && return 0
     [[ -z "$ZELLIJ" && -z "$TMUX" ]] || return 0
     command -v zellij >/dev/null 2>&1 || return 0
 
@@ -497,12 +497,12 @@ path=("${(@)path:#$PNPM_HOME}")
 
 [[ -d "$HOME/.safe-chain/bin" ]] && path+=("$HOME/.safe-chain/bin")
 
-_safe_chain_print_warning() {
+safe_chain_print_warning() {
   printf "\033[43;30mWarning:\033[0m safe-chain is not available to protect you from installing malware. %s will run without it.\n" "$1" >&2
   printf "Install safe-chain by using \033[36mnpm install -g @aikidosec/safe-chain\033[0m.\n" >&2
 }
 
-_safe_chain_wrap() {
+safe_chain_wrap() {
   local original_cmd="$1"
 
   if ! whence -p "$original_cmd" >/dev/null 2>&1; then
@@ -513,33 +513,33 @@ _safe_chain_wrap() {
   if (( ${+commands[safe-chain]} )); then
     safe-chain "$@"
   else
-    _safe_chain_print_warning "$original_cmd"
+    safe_chain_print_warning "$original_cmd"
     command "$@"
   fi
 }
 
 # Package managers only. Through Safe Chain, a Python script killed by a signal exits 0.
-npx() { _safe_chain_wrap npx "$@"; }
-yarn() { _safe_chain_wrap yarn "$@"; }
-pnpm() { _safe_chain_wrap pnpm "$@"; }
-pnpx() { _safe_chain_wrap pnpx "$@"; }
-rush() { _safe_chain_wrap rush "$@"; }
-rushx() { _safe_chain_wrap rushx "$@"; }
-bun() { _safe_chain_wrap bun "$@"; }
-bunx() { _safe_chain_wrap bunx "$@"; }
-pip() { _safe_chain_wrap pip "$@"; }
-pip3() { _safe_chain_wrap pip3 "$@"; }
-uv() { _safe_chain_wrap uv "$@"; }
-uvx() { _safe_chain_wrap uvx "$@"; }
-poetry() { _safe_chain_wrap poetry "$@"; }
-pipx() { _safe_chain_wrap pipx "$@"; }
+npx() { safe_chain_wrap npx "$@"; }
+yarn() { safe_chain_wrap yarn "$@"; }
+pnpm() { safe_chain_wrap pnpm "$@"; }
+pnpx() { safe_chain_wrap pnpx "$@"; }
+rush() { safe_chain_wrap rush "$@"; }
+rushx() { safe_chain_wrap rushx "$@"; }
+bun() { safe_chain_wrap bun "$@"; }
+bunx() { safe_chain_wrap bunx "$@"; }
+pip() { safe_chain_wrap pip "$@"; }
+pip3() { safe_chain_wrap pip3 "$@"; }
+uv() { safe_chain_wrap uv "$@"; }
+uvx() { safe_chain_wrap uvx "$@"; }
+poetry() { safe_chain_wrap poetry "$@"; }
+pipx() { safe_chain_wrap pipx "$@"; }
 npm() {
   if [[ "$1" == "-v" || "$1" == "--version" ]] && [[ $# -eq 1 ]]; then
     command npm "$@"
     return
   fi
 
-  _safe_chain_wrap npm "$@"
+  safe_chain_wrap npm "$@"
 }
 
 ## -- Shell Integrations --

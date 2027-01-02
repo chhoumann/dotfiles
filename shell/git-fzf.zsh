@@ -9,10 +9,10 @@
 # The two-letter `gf` prefix is unique (no oh-my-zsh git alias clash) and
 # reads as "git fuzzy". All quietly no-op outside a git repo.
 
-_in_git_repo() { git rev-parse --is-inside-work-tree >/dev/null 2>&1; }
+in_git_repo() { git rev-parse --is-inside-work-tree >/dev/null 2>&1; }
 
 gfb() {
-  _in_git_repo || { echo "not in a git repo" >&2; return 1; }
+  in_git_repo || { echo "not in a git repo" >&2; return 1; }
   local branch
   branch=$(
     git for-each-ref --format='%(refname:short)' refs/heads refs/remotes \
@@ -32,7 +32,7 @@ gfb() {
 }
 
 gfl() {
-  _in_git_repo || { echo "not in a git repo" >&2; return 1; }
+  in_git_repo || { echo "not in a git repo" >&2; return 1; }
   git log --color=always --oneline --decorate --graph --all \
   | fzf --ansi --no-sort --reverse --tiebreak=index --height=80% \
         --header='Browse commits — enter: show, ctrl-y: copy SHA' \
@@ -44,7 +44,7 @@ gfl() {
 }
 
 gfs() {
-  _in_git_repo || { echo "not in a git repo" >&2; return 1; }
+  in_git_repo || { echo "not in a git repo" >&2; return 1; }
   local stashes selection key entry sha
   stashes=$(git stash list)
   [[ -z "$stashes" ]] && { echo "no stashes"; return 1; }
@@ -69,7 +69,7 @@ gfs() {
 }
 
 gfw() {
-  _in_git_repo || { echo "not in a git repo" >&2; return 1; }
+  in_git_repo || { echo "not in a git repo" >&2; return 1; }
   local target
   target=$(git worktree list \
     | fzf --no-multi --no-sort --reverse --height=40% \
