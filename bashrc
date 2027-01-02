@@ -129,3 +129,6 @@ fi
 if command -v atuin >/dev/null 2>&1 && [[ -t 0 && -t 1 ]]; then
     eval "$(atuin init bash)"
 fi
+
+# Added by Antigravity CLI installer
+export PATH="/Users/christian/.local/bin:$PATH"

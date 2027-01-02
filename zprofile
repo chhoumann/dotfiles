@@ -26,3 +26,7 @@ if [[ -f "$HOME/.zprofile.local" ]]; then
     source "$HOME/.zprofile.local"
   fi
 fi
+
+
+# Added by Antigravity CLI installer
+export PATH="/Users/christian/.local/bin:$PATH"
